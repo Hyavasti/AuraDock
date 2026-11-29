@@ -1,0 +1,139 @@
+import React from "react";
+import { motion } from "framer-motion";
+import {
+  Folder,
+  Terminal,
+  Compass,
+  Code2,
+  FileText,
+  Music2,
+  Mail,
+  Calendar,
+} from "lucide-react";
+import { AppIconKey, DockAppItem } from "../../types/dock";
+import { useDockStore } from "../../store/useDockStore";
+
+const ICON_MAP: Record<AppIconKey, React.ComponentType<{ className?: string }>> = {
+  explorer: Folder,
+  terminal: Terminal,
+  browser: Compass,
+  code: Code2,
+  notes: FileText,
+  music: Music2,
+  mail: Mail,
+  calendar: Calendar,
+};
+
+interface DockAppIconProps {
+  app: DockAppItem;
+  size?: "dock" | "folder";
+}
+
+export const DockAppIcon: React.FC<DockAppIconProps> = ({ app, size = "dock" }) => {
+  const launchApp = useDockStore((s) => s.launchApp);
+  const isEditing = useDockStore((s) => s.isEditing);
+  const draggedAppId = useDockStore((s) => s.draggedAppId);
+  const hoveredTargetId = useDockStore((s) => s.hoveredTargetId);
+  const setDraggedApp = useDockStore((s) => s.setDraggedApp);
+  const setHoveredTarget = useDockStore((s) => s.setHoveredTarget);
+  const groupAppsIntoFolder = useDockStore((s) => s.groupAppsIntoFolder);
+
+  const IconComponent = ICON_MAP[app.iconKey] ?? Folder;
+  const canGroupDrag = size === "dock" && !isEditing;
+
+  const isDropTarget =
+    canGroupDrag &&
+    draggedAppId !== null &&
+    draggedAppId !== app.id &&
+    hoveredTargetId === app.id;
+
+  const handleDragStart = (e: React.DragEvent) => {
+    if (!canGroupDrag) return;
+    e.dataTransfer.setData("text/plain", app.id);
+    e.dataTransfer.effectAllowed = "move";
+    setDraggedApp(app.id);
+  };
+
+  const handleDragOver = (e: React.DragEvent) => {
+    if (!canGroupDrag || !draggedAppId || draggedAppId === app.id) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "move";
+    if (hoveredTargetId !== app.id) {
+      setHoveredTarget(app.id);
+    }
+  };
+
+  const handleDragLeave = () => {
+    if (hoveredTargetId === app.id) {
+      setHoveredTarget(null);
+    }
+  };
+
+  const handleDrop = (e: React.DragEvent) => {
+    if (!canGroupDrag) return;
+    e.preventDefault();
+    const sourceId = e.dataTransfer.getData("text/plain") || draggedAppId;
+    if (sourceId && sourceId !== app.id) {
+      groupAppsIntoFolder(sourceId, app.id);
+    }
+    setDraggedApp(null);
+    setHoveredTarget(null);
+  };
+
+  const handleDragEnd = () => {
+    setDraggedApp(null);
+    setHoveredTarget(null);
+  };
+
+  return (
+    <motion.button
+      type="button"
+      title={app.name}
+      onClick={() => void launchApp(app)}
+      whileHover={isEditing ? undefined : { y: -3, scale: 1.06 }}
+      whileTap={isEditing ? undefined : { scale: 0.94 }}
+      transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+      style={{
+        background: app.iconDataUrl
+          ? "oklch(0.20 0.015 250 / 0.78)"
+          : `oklch(0.24 0.035 ${app.accentHue} / 0.85)`,
+        border: isDropTarget
+          ? "1.5px solid var(--accent-drop-ring)"
+          : "1px solid var(--border-hairline)",
+        boxShadow: isDropTarget
+          ? "0 0 0 3px oklch(0.76 0.14 195 / 0.25)"
+          : "inset 0 1px 0 oklch(1 0 0 / 0.12)",
+      }}
+      className="group relative flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-[14px] focus:outline-none"
+    >
+      <div
+        draggable={canGroupDrag}
+        onDragStart={handleDragStart}
+        onDragOver={handleDragOver}
+        onDragLeave={handleDragLeave}
+        onDrop={handleDrop}
+        onDragEnd={handleDragEnd}
+        className="flex h-full w-full items-center justify-center"
+      >
+        {app.iconDataUrl ? (
+          <img
+            src={app.iconDataUrl}
+            alt={app.name}
+            draggable={false}
+            className="h-7 w-7 object-contain drop-shadow transition-transform duration-150 group-hover:scale-105"
+          />
+        ) : (
+          <IconComponent className="h-5 w-5 text-[oklch(0.95_0.01_250)] transition-transform duration-150 group-hover:scale-105" />
+        )}
+      </div>
+
+      {app.isRunning && (
+        <span
+          aria-hidden="true"
+          style={{ backgroundColor: `oklch(0.82 0.14 ${app.accentHue})` }}
+          className="absolute -bottom-1.5 h-1 w-1.5 rounded-full opacity-95"
+        />
+      )}
+    </motion.button>
+  );
+};

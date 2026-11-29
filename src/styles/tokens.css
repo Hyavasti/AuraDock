@@ -1,0 +1,64 @@
+@import "tailwindcss";
+
+:root {
+  /* Tinted Obsidian & Frosted Pill Surfaces (Hue 250 cool slate tint) */
+  --surface-dock: oklch(0.15 0.012 250 / 0.82);
+  --surface-pill: oklch(0.21 0.014 250 / 0.75);
+  --surface-pill-hover: oklch(0.26 0.016 250 / 0.88);
+  --surface-popover: oklch(0.16 0.013 250 / 0.94);
+
+  /* Hairline Inner Borders & Dividers */
+  --border-hairline: oklch(1 0 0 / 0.09);
+  --border-hairline-strong: oklch(1 0 0 / 0.16);
+  --divider-hairline: oklch(1 0 0 / 0.08);
+
+  /* Tinted Off-White Typography */
+  --text-primary: oklch(0.96 0.006 250);
+  --text-secondary: oklch(0.74 0.01 250);
+  --text-muted: oklch(0.56 0.012 250);
+
+  /* Accent & Status Tokens */
+  --accent-active: oklch(0.78 0.12 230);
+  --accent-drop-ring: oklch(0.76 0.14 195);
+  --danger-tint: oklch(0.68 0.18 24);
+
+  /* Geometry & Motion */
+  --dock-radius: 22px;
+  --pill-radius: 14px;
+  --ease-damped: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+* {
+  box-sizing: border-box;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+  font-family: "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+  color: var(--text-primary);
+  -webkit-font-smoothing: antialiased;
+}
+
+.tabular-nums {
+  font-family: "Geist Mono", monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
