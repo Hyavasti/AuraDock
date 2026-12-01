@@ -1,9 +1,12 @@
 pub mod db;
+#[cfg(windows)]
+pub mod telemetry;
 pub mod win32;
 
 use db::store::Database;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU8, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, State};
 use win32::{
@@ -13,22 +16,48 @@ use win32::{
     watchdog::spawn_taskbar_watchdog,
 };
 
+#[cfg(windows)]
+use telemetry::{
+    currency, hardware, media, notifications, screentime, storage, systray, volume, weather,
+    BluetoothDeviceItem, CurrencyRatesPayload, DriveInfo, HardwareState, MediaState,
+    NotificationsPayload, SysTrayItem, VolumeState, WeatherCityOption, WeatherPayload,
+    WifiNetworkItem,
+};
+
 static LAST_X: AtomicI32 = AtomicI32::new(i32::MIN);
 static LAST_Y: AtomicI32 = AtomicI32::new(i32::MIN);
 static LAST_W: AtomicI32 = AtomicI32::new(0);
 static LAST_H: AtomicI32 = AtomicI32::new(0);
+static HEADER_LAST_X: AtomicI32 = AtomicI32::new(i32::MIN);
+static HEADER_LAST_Y: AtomicI32 = AtomicI32::new(i32::MIN);
+static HEADER_LAST_W: AtomicI32 = AtomicI32::new(0);
+static HEADER_LAST_H: AtomicI32 = AtomicI32::new(0);
 static OVERLAY_OPEN: AtomicBool = AtomicBool::new(false);
+static HEADER_OVERLAY_OPEN: AtomicBool = AtomicBool::new(false);
+static FILE_DIALOG_OPEN: AtomicBool = AtomicBool::new(false);
+static FRONTEND_READY: AtomicBool = AtomicBool::new(false);
+static HEADER_READY: AtomicBool = AtomicBool::new(false);
+static DOCK_HOVERED: AtomicBool = AtomicBool::new(false);
+static HEADER_HOVERED: AtomicBool = AtomicBool::new(false);
 // 0 = bottom, 1 = top, 2 = left, 3 = right
 static DOCK_EDGE: AtomicU8 = AtomicU8::new(0);
 static DOCK_SCALE_PCT: AtomicU32 = AtomicU32::new(100);
+static HEADER_SCALE_PCT: AtomicU32 = AtomicU32::new(100);
+static HEADER_CENTER_W: AtomicI32 = AtomicI32::new(260);
+static HEADER_RIGHT_W: AtomicI32 = AtomicI32::new(440);
+static HEADER_ISLAND_RECTS: OnceLock<Mutex<Vec<[f64; 4]>>> = OnceLock::new();
+
+fn header_island_rects() -> &'static Mutex<Vec<[f64; 4]>> {
+    HEADER_ISLAND_RECTS.get_or_init(|| Mutex::new(Vec::new()))
+}
 
 #[tauri::command]
-fn load_dock_state(db: State<'_, Database>) -> Result<Option<String>, String> {
+fn load_dock_state(db: State<'_, Arc<Database>>) -> Result<Option<String>, String> {
     db.get_state("dock_layout_v1")
 }
 
 #[tauri::command]
-fn save_dock_state(db: State<'_, Database>, payload: String) -> Result<(), String> {
+fn save_dock_state(db: State<'_, Arc<Database>>, payload: String) -> Result<(), String> {
     db.set_state("dock_layout_v1", &payload)
 }
 
@@ -36,200 +65,504 @@ fn save_dock_state(db: State<'_, Database>, payload: String) -> Result<(), Strin
 fn launch_app_target(target: String, args: Vec<String>) -> Result<(), String> {
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-        Command::new("cmd")
-            .args(["/C", "start", "", &target])
-            .args(&args)
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn()
+        return win32::launcher::launch_target(&target, &args);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (target, args);
+        Ok(())
+    }
+}
+
+#[tauri::command]
+async fn get_running_apps() -> Vec<String> {
+    #[cfg(windows)]
+    {
+        return tauri::async_runtime::spawn_blocking(win32::launcher::list_running_process_names)
+            .await
+            .unwrap_or_default();
+    }
+    #[cfg(not(windows))]
+    Vec::new()
+}
+
+#[tauri::command]
+async fn pick_executable_file(app: AppHandle) -> Result<Option<String>, String> {
+    #[cfg(windows)]
+    {
+        struct FileDialogGuard;
+        impl Drop for FileDialogGuard {
+            fn drop(&mut self) {
+                FILE_DIALOG_OPEN.store(false, Ordering::SeqCst);
+            }
+        }
+
+        FILE_DIALOG_OPEN.store(true, Ordering::SeqCst);
+        let _guard = FileDialogGuard;
+
+        let result = tauri::async_runtime::spawn_blocking(|| {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
+            let script = r#"Add-Type -AssemblyName System.Windows.Forms; $owner = New-Object System.Windows.Forms.Form; $owner.TopMost = $true; $f = New-Object System.Windows.Forms.OpenFileDialog; $f.Filter = 'Applications (*.exe;*.lnk;*.bat;*.cmd)|*.exe;*.lnk;*.bat;*.cmd|All files (*.*)|*.*'; if ($f.ShowDialog($owner) -eq 'OK') { Write-Output $f.FileName }; $owner.Dispose()"#;
+            let output = Command::new("powershell")
+                .args(["-NoProfile", "-STA", "-Command", script])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+                .map_err(|e| e.to_string())?;
+            let path = String::from_utf8_lossy(&output.stdout)
+                .trim()
+                .trim_matches('"')
+                .to_string();
+            if path.is_empty() {
+                return Ok(None);
+            }
+            Ok(Some(path))
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+
+        if let Some(window) = app.get_webview_window("dock") {
+            let _ = window.set_focus();
+        }
+        return result;
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = app;
+        Ok(None)
+    }
+}
+
+#[tauri::command]
+async fn get_desktop_apps() -> Vec<win32::desktop::DesktopAppItem> {
+    #[cfg(windows)]
+    {
+        return tauri::async_runtime::spawn_blocking(win32::desktop::scan_desktop_apps)
+            .await
+            .unwrap_or_default();
+    }
+    #[cfg(not(windows))]
+    Vec::new()
+}
+
+#[tauri::command]
+async fn resolve_app_icon(target: String) -> Option<String> {
+    #[cfg(windows)]
+    {
+        return tauri::async_runtime::spawn_blocking(move || {
+            win32::icons::resolve_app_icon_data_url(&target)
+        })
+        .await
+        .unwrap_or(None);
+    }
+    #[cfg(not(windows))]
+    None
+}
+
+// --- Phase 2 Native Telemetry & Hardware Commands ---
+
+#[tauri::command]
+async fn get_now_playing() -> MediaState {
+    #[cfg(windows)]
+    {
+        return tauri::async_runtime::spawn_blocking(media::get_media_state)
+            .await
+            .unwrap_or_default();
+    }
+    #[cfg(not(windows))]
+    MediaState::default()
+}
+
+#[tauri::command]
+async fn control_media(action: String) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        return tauri::async_runtime::spawn_blocking(move || media::send_media_command(&action))
+            .await
             .map_err(|e| e.to_string())?;
     }
+    #[cfg(not(windows))]
     Ok(())
 }
 
 #[tauri::command]
-fn pick_executable_file() -> Result<Option<String>, String> {
+fn get_hardware_toggles() -> HardwareState {
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-        let script = r#"Add-Type -AssemblyName System.Windows.Forms; $f = New-Object System.Windows.Forms.OpenFileDialog; $f.Filter = 'Applications (*.exe;*.lnk;*.bat;*.cmd)|*.exe;*.lnk;*.bat;*.cmd|All files (*.*)|*.*'; if ($f.ShowDialog() -eq 'OK') { Write-Output $f.FileName }"#;
-        let output = Command::new("powershell")
-            .args(["-NoProfile", "-STA", "-Command", script])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-            .map_err(|e| e.to_string())?;
-        let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        if path.is_empty() {
-            return Ok(None);
-        }
-        return Ok(Some(path));
+        return hardware::get_hardware_state();
     }
     #[cfg(not(windows))]
-    Ok(None)
+    HardwareState::default()
 }
 
-#[cfg(windows)]
-fn extract_exe_icon_data_url(exe_path: &str) -> Option<String> {
-    use base64::{engine::general_purpose::STANDARD, Engine as _};
-    use std::path::Path;
-    use windows::{
-        core::PCWSTR,
-        Win32::{
-            Graphics::Gdi::{
-                CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, GetObjectW, BITMAP,
-                BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
-            },
-            UI::{
-                Shell::ExtractIconExW,
-                WindowsAndMessaging::{DestroyIcon, GetIconInfo, HICON, ICONINFO},
-            },
-        },
-    };
-
-    if !Path::new(exe_path).exists() {
-        return None;
+#[tauri::command]
+fn set_hardware_toggle(target: String, enabled: bool) -> Result<HardwareState, String> {
+    #[cfg(windows)]
+    {
+        match target.as_str() {
+            "wifi" => hardware::toggle_radio("wifi", enabled)?,
+            "bluetooth" => hardware::toggle_radio("bluetooth", enabled)?,
+            "mic" => hardware::set_mic_muted(enabled)?,
+            "keepAwake" => hardware::set_keep_awake(enabled)?,
+            "desktopIcons" => {
+                hardware::toggle_desktop_icons()?;
+            }
+            "dnd" => hardware::set_dnd_enabled(enabled)?,
+            _ => return Err(format!("Unknown toggle target: {}", target)),
+        }
+        return Ok(hardware::get_hardware_state());
     }
+    #[cfg(not(windows))]
+    Ok(HardwareState::default())
+}
 
-    let wide: Vec<u16> = exe_path.encode_utf16().chain(std::iter::once(0)).collect();
-    unsafe {
-        let mut large_icon = HICON::default();
-        let count = ExtractIconExW(
-            PCWSTR(wide.as_ptr()),
-            0,
-            Some(&mut large_icon),
-            None,
-            1,
-        );
-        if count == 0 || large_icon.0.is_null() {
-            return None;
-        }
+#[tauri::command]
+fn get_wifi_networks() -> Vec<WifiNetworkItem> {
+    #[cfg(windows)]
+    {
+        return hardware::list_wifi_networks();
+    }
+    #[cfg(not(windows))]
+    Vec::new()
+}
 
-        let mut icon_info = ICONINFO::default();
-        if GetIconInfo(large_icon, &mut icon_info).is_err() {
-            let _ = DestroyIcon(large_icon);
-            return None;
-        }
+#[tauri::command]
+async fn connect_wifi(ssid: String, password: Option<String>) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        return tauri::async_runtime::spawn_blocking(move || {
+            hardware::connect_wifi_network(&ssid, password.as_deref())
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+    #[cfg(not(windows))]
+    Ok(())
+}
 
-        let mut bmp = BITMAP::default();
-        GetObjectW(
-            icon_info.hbmColor,
-            std::mem::size_of::<BITMAP>() as i32,
-            Some(&mut bmp as *mut _ as *mut _),
-        );
+#[tauri::command]
+fn get_bluetooth_devices() -> Vec<BluetoothDeviceItem> {
+    #[cfg(windows)]
+    {
+        return hardware::list_bluetooth_devices();
+    }
+    #[cfg(not(windows))]
+    Vec::new()
+}
 
-        let width = bmp.bmWidth;
-        let height = bmp.bmHeight;
-        if width <= 0 || height <= 0 {
-            if !icon_info.hbmColor.0.is_null() {
-                let _ = DeleteObject(icon_info.hbmColor);
-            }
-            if !icon_info.hbmMask.0.is_null() {
-                let _ = DeleteObject(icon_info.hbmMask);
-            }
-            let _ = DestroyIcon(large_icon);
-            return None;
-        }
+#[tauri::command]
+async fn toggle_bt_device(address: String, connect: bool) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        return tauri::async_runtime::spawn_blocking(move || {
+            hardware::toggle_bluetooth_device(&address, connect)
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+    #[cfg(not(windows))]
+    Ok(())
+}
 
-        let mut bi = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: width,
-                biHeight: -height, // top-down
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB.0,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
+#[tauri::command]
+async fn get_volume() -> VolumeState {
+    #[cfg(windows)]
+    {
+        return tauri::async_runtime::spawn_blocking(volume::get_volume_state)
+            .await
+            .unwrap_or_default();
+    }
+    #[cfg(not(windows))]
+    VolumeState::default()
+}
 
-        let mut pixels = vec![0u8; (width * height * 4) as usize];
-        let hdc = CreateCompatibleDC(None);
-        let lines = GetDIBits(
-            hdc,
-            icon_info.hbmColor,
-            0,
-            height as u32,
-            Some(pixels.as_mut_ptr() as *mut _),
-            &mut bi,
-            DIB_RGB_COLORS,
-        );
-        let _ = DeleteDC(hdc);
+#[tauri::command]
+async fn set_volume(percent: Option<u32>, muted: Option<bool>) -> Result<VolumeState, String> {
+    #[cfg(windows)]
+    {
+        return tauri::async_runtime::spawn_blocking(move || volume::set_volume_state(percent, muted))
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(not(windows))]
+    Ok(VolumeState::default())
+}
 
-        if !icon_info.hbmColor.0.is_null() {
-            let _ = DeleteObject(icon_info.hbmColor);
-        }
-        if !icon_info.hbmMask.0.is_null() {
-            let _ = DeleteObject(icon_info.hbmMask);
-        }
-        let _ = DestroyIcon(large_icon);
+#[tauri::command]
+async fn get_notifications() -> NotificationsPayload {
+    #[cfg(windows)]
+    {
+        return tauri::async_runtime::spawn_blocking(notifications::get_notifications_payload)
+            .await
+            .unwrap_or_default();
+    }
+    #[cfg(not(windows))]
+    NotificationsPayload::default()
+}
 
-        if lines == 0 {
-            return None;
-        }
+#[tauri::command]
+async fn dismiss_notification(id: u32) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        return tauri::async_runtime::spawn_blocking(move || notifications::remove_notification(id))
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(not(windows))]
+    Ok(())
+}
 
-        // Convert BGRA -> RGBA
-        for chunk in pixels.chunks_exact_mut(4) {
-            chunk.swap(0, 2);
-        }
+#[tauri::command]
+fn open_action_center() -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        return notifications::open_windows_action_center();
+    }
+    #[cfg(not(windows))]
+    Ok(())
+}
 
-        let mut png_bytes: Vec<u8> = Vec::new();
-        {
-            let mut encoder = png::Encoder::new(&mut png_bytes, width as u32, height as u32);
-            encoder.set_color(png::ColorType::Rgba);
-            encoder.set_depth(png::BitDepth::Eight);
-            let mut writer = encoder.write_header().ok()?;
-            writer.write_image_data(&pixels).ok()?;
-        }
-
-        Some(format!("data:image/png;base64,{}", STANDARD.encode(png_bytes)))
+#[tauri::command]
+fn get_screen_time(db: State<'_, Arc<Database>>) -> screentime::ScreenTimePayload {
+    #[cfg(windows)]
+    {
+        return screentime::get_today_screentime(&db);
+    }
+    #[cfg(not(windows))]
+    screentime::ScreenTimePayload {
+        total_seconds: 0,
+        apps: Vec::new(),
     }
 }
 
 #[tauri::command]
-fn resolve_app_icon(target: String) -> Option<String> {
+fn get_disk_storage() -> Vec<DriveInfo> {
     #[cfg(windows)]
     {
-        let trimmed = target.trim().trim_matches('"');
-        if std::path::Path::new(trimmed).exists() {
-            return extract_exe_icon_data_url(trimmed);
-        }
-        let lower = trimmed.to_ascii_lowercase();
-        if lower.contains("spotify") {
-            if let Ok(appdata) = std::env::var("APPDATA") {
-                let candidate = format!(r"{}\Spotify\Spotify.exe", appdata);
-                if let Some(icon) = extract_exe_icon_data_url(&candidate) {
-                    return Some(icon);
-                }
-            }
-        }
-        if lower == "chrome.exe" {
-            for candidate in [
-                r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-                r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
-            ] {
-                if let Some(icon) = extract_exe_icon_data_url(candidate) {
-                    return Some(icon);
-                }
-            }
-        }
-        if lower == "code" || lower == "code.exe" {
-            if let Ok(local) = std::env::var("LOCALAPPDATA") {
-                let candidate = format!(r"{}\Programs\Microsoft VS Code\Code.exe", local);
-                if let Some(icon) = extract_exe_icon_data_url(&candidate) {
-                    return Some(icon);
-                }
-            }
-        }
+        return storage::get_drives_telemetry();
     }
-    None
+    #[cfg(not(windows))]
+    Vec::new()
 }
+
+#[tauri::command]
+fn get_systray_items() -> Vec<SysTrayItem> {
+    #[cfg(windows)]
+    {
+        return systray::enumerate_systray_icons();
+    }
+    #[cfg(not(windows))]
+    Vec::new()
+}
+
+#[tauri::command]
+fn click_systray_item(
+    hwnd: isize,
+    uid: u32,
+    callback_message: u32,
+    right_click: bool,
+) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        return systray::trigger_systray_click(hwnd, uid, callback_message, right_click);
+    }
+    #[cfg(not(windows))]
+    Ok(())
+}
+
+#[tauri::command]
+async fn get_fx_rates(db: State<'_, Arc<Database>>) -> Result<CurrencyRatesPayload, String> {
+    #[cfg(windows)]
+    {
+        return Ok(currency::fetch_fx_rates(&db).await);
+    }
+    #[cfg(not(windows))]
+    Err("Unsupported platform".into())
+}
+
+#[tauri::command]
+async fn get_weather(
+    db: State<'_, Arc<Database>>,
+    city: Option<String>,
+    latitude: Option<f64>,
+    longitude: Option<f64>,
+) -> Result<WeatherPayload, String> {
+    #[cfg(windows)]
+    {
+        let override_city = match (city, latitude, longitude) {
+            (Some(c), Some(lat), Some(lon)) => Some((c, lat, lon)),
+            _ => None,
+        };
+        return Ok(weather::fetch_weather(&db, override_city).await);
+    }
+    #[cfg(not(windows))]
+    Err("Unsupported platform".into())
+}
+
+#[tauri::command]
+async fn search_weather_cities(query: String) -> Vec<WeatherCityOption> {
+    #[cfg(windows)]
+    {
+        return weather::search_cities(&query).await;
+    }
+    #[cfg(not(windows))]
+    Vec::new()
+}
+
+// --- Dock Geometry, AppBar & Hit-Test Guard ---
 
 #[tauri::command]
 fn set_dock_overlay_open(open: bool) {
     OVERLAY_OPEN.store(open, Ordering::SeqCst);
+}
+
+#[tauri::command]
+fn set_header_overlay_open(open: bool) {
+    HEADER_OVERLAY_OPEN.store(open, Ordering::SeqCst);
+}
+
+#[tauri::command]
+fn sync_header_island_rects(rects: Vec<[f64; 4]>) {
+    if let Ok(mut guard) = header_island_rects().lock() {
+        *guard = rects;
+    }
+}
+
+#[tauri::command]
+fn mark_header_ready(app: AppHandle) {
+    HEADER_READY.store(true, Ordering::SeqCst);
+    if let Some(window) = app.get_webview_window("header") {
+        let _ = window.show();
+        #[cfg(windows)]
+        if let Ok(raw_hwnd) = window.hwnd() {
+            use windows::Win32::{
+                Foundation::HWND,
+                UI::WindowsAndMessaging::{
+                    SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
+                    SWP_NOSIZE, SWP_SHOWWINDOW,
+                },
+            };
+            unsafe {
+                let _ = SetWindowPos(
+                    HWND(raw_hwnd.0 as *mut _),
+                    HWND_TOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW,
+                );
+            }
+        }
+    }
+}
+
+#[tauri::command]
+fn sync_header_geometry(
+    app: AppHandle,
+    width_logical: f64,
+    height_logical: f64,
+    edge_offset: f64,
+    center_width_logical: Option<f64>,
+    right_width_logical: Option<f64>,
+    header_scale: Option<f64>,
+) -> Result<(), String> {
+    if let Some(cw) = center_width_logical {
+        HEADER_CENTER_W.store((cw.clamp(120.0, 600.0)).round() as i32, Ordering::SeqCst);
+    }
+    if let Some(rw) = right_width_logical {
+        HEADER_RIGHT_W.store((rw.clamp(200.0, 900.0)).round() as i32, Ordering::SeqCst);
+    }
+    if let Some(hs) = header_scale {
+        let pct = (hs.clamp(0.75, 1.35) * 100.0).round() as u32;
+        HEADER_SCALE_PCT.store(pct, Ordering::SeqCst);
+    }
+    let window = app
+        .get_webview_window("header")
+        .ok_or_else(|| "Header window missing".to_string())?;
+
+    let monitor = window
+        .current_monitor()
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "No active monitor".to_string())?;
+
+    let scale = monitor.scale_factor();
+    let screen_size = monitor.size();
+    let screen_pos = monitor.position();
+
+    let max_logical_w = (screen_size.width as f64 / scale) - 16.0;
+    let max_logical_h = (screen_size.height as f64 / scale) - 16.0;
+
+    let clamped_w = width_logical.min(max_logical_w).max(360.0);
+    let clamped_h = height_logical.min(max_logical_h).max(64.0);
+
+    let phys_w = (clamped_w * scale).round() as i32;
+    let phys_h = (clamped_h * scale).round() as i32;
+    let top_margin = (edge_offset.clamp(4.0, 32.0) * scale).round() as i32;
+
+    let x = screen_pos.x + ((screen_size.width as i32 - phys_w) / 2);
+    let y = screen_pos.y + top_margin;
+
+    let changed = HEADER_LAST_X.swap(x, Ordering::SeqCst) != x
+        || HEADER_LAST_Y.swap(y, Ordering::SeqCst) != y
+        || HEADER_LAST_W.swap(phys_w, Ordering::SeqCst) != phys_w
+        || HEADER_LAST_H.swap(phys_h, Ordering::SeqCst) != phys_h;
+
+    if changed {
+        #[cfg(windows)]
+        if let Ok(raw_hwnd) = window.hwnd() {
+            use windows::Win32::{
+                Foundation::HWND,
+                UI::WindowsAndMessaging::{
+                    SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOOWNERZORDER,
+                },
+            };
+            unsafe {
+                let _ = SetWindowPos(
+                    HWND(raw_hwnd.0 as *mut _),
+                    HWND_TOPMOST,
+                    x,
+                    y,
+                    phys_w,
+                    phys_h,
+                    SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+                );
+            }
+        }
+    }
+
+    Ok(())
+}
+
+#[tauri::command]
+fn mark_dock_ready(app: AppHandle) {
+    FRONTEND_READY.store(true, Ordering::SeqCst);
+    set_windows_taskbar_visible(false);
+
+    if let Some(window) = app.get_webview_window("dock") {
+        let _ = window.show();
+        #[cfg(windows)]
+        if let Ok(raw_hwnd) = window.hwnd() {
+            use windows::Win32::{
+                Foundation::HWND,
+                UI::WindowsAndMessaging::{
+                    SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
+                    SWP_NOSIZE, SWP_SHOWWINDOW,
+                },
+            };
+            unsafe {
+                let _ = SetWindowPos(
+                    HWND(raw_hwnd.0 as *mut _),
+                    HWND_TOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW,
+                );
+            }
+        }
+    }
 }
 
 #[tauri::command]
@@ -544,89 +877,275 @@ fn quit_dock_cleanly(app: AppHandle) {
     app.exit(0);
 }
 
+#[tauri::command]
+fn system_power_action(action: String) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        return win32::power::execute_power_action(&action);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = action;
+        Ok(())
+    }
+}
+
 fn spawn_cursor_hit_test_guard(app: AppHandle) {
     std::thread::spawn(move || {
-        let mut last_ignore: Option<bool> = None;
+        let mut last_dock_ignore: Option<bool> = None;
+        let mut last_header_ignore: Option<bool> = None;
         let mut was_mouse_down = false;
 
         loop {
             std::thread::sleep(Duration::from_millis(35));
             #[cfg(windows)]
-            if let Some(window) = app.get_webview_window("dock") {
+            {
                 use windows::Win32::{
                     Foundation::{HWND, POINT, RECT},
+                    Graphics::Gdi::{
+                        GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+                    },
                     UI::{
                         Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON},
-                        WindowsAndMessaging::{GetCursorPos, GetWindowRect},
+                        WindowsAndMessaging::{GetCursorPos, GetWindowRect, IsWindowVisible},
                     },
                 };
 
-                let overlay_open = OVERLAY_OPEN.load(Ordering::SeqCst);
-                let edge = DOCK_EDGE.load(Ordering::SeqCst);
-                let mut should_ignore = false;
+                unsafe fn get_monitor_rect(hwnd: HWND, fallback: RECT) -> RECT {
+                    let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+                    let mut mi = MONITORINFO {
+                        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                        ..Default::default()
+                    };
+                    if GetMonitorInfoW(hmon, &mut mi).as_bool() {
+                        mi.rcMonitor
+                    } else {
+                        fallback
+                    }
+                }
 
-                if let Ok(raw_hwnd) = window.hwnd() {
-                    let scale = window.scale_factor().unwrap_or(1.0);
-                    let dock_ratio = (DOCK_SCALE_PCT.load(Ordering::SeqCst) as f64) / 100.0;
-                    let strip_thickness = (((62.0 * dock_ratio) + 12.0) * scale).round() as i32;
-                    let mut pt = POINT { x: 0, y: 0 };
-                    let mut rect = RECT::default();
+                let mut pt = POINT { x: 0, y: 0 };
+                let got_cursor = unsafe { GetCursorPos(&mut pt).is_ok() };
+                let (mouse_down, ctrl_shift_q) = unsafe {
+                    let ctrl_down = (GetAsyncKeyState(0x11) as u16 & 0x8000) != 0;
+                    let shift_down = (GetAsyncKeyState(0x10) as u16 & 0x8000) != 0;
+                    let q_down = (GetAsyncKeyState(0x51) as u16 & 0x8000) != 0;
+                    let l_down = (GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000) != 0;
+                    let r_down = (GetAsyncKeyState(VK_RBUTTON.0 as i32) as u16 & 0x8000) != 0;
+                    (l_down || r_down, ctrl_down && shift_down && q_down)
+                };
 
-                    unsafe {
-                        let l_down = (GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000) != 0;
-                        let r_down = (GetAsyncKeyState(VK_RBUTTON.0 as i32) as u16 & 0x8000) != 0;
-                        let mouse_down = l_down || r_down;
+                if ctrl_shift_q {
+                    if let Some(window) = app.get_webview_window("dock") {
+                        if let Ok(raw_hwnd) = window.hwnd() {
+                            unregister_appbar(raw_hwnd.0 as isize);
+                        }
+                    }
+                    set_windows_taskbar_visible(true);
+                    std::process::exit(0);
+                }
 
-                        if GetCursorPos(&mut pt).is_ok()
-                            && GetWindowRect(HWND(raw_hwnd.0 as *mut _), &mut rect).is_ok()
+                let just_clicked = mouse_down && !was_mouse_down;
+                was_mouse_down = mouse_down;
+
+                if let Some(window) = app.get_webview_window("dock") {
+                    let overlay_open = OVERLAY_OPEN.load(Ordering::SeqCst);
+                    let edge = DOCK_EDGE.load(Ordering::SeqCst);
+                    let frontend_ready = FRONTEND_READY.load(Ordering::SeqCst);
+                    let mut should_ignore = true;
+
+                    if let Ok(raw_hwnd) = window.hwnd() {
+                        let scale = window.scale_factor().unwrap_or(1.0);
+                        let dock_ratio = (DOCK_SCALE_PCT.load(Ordering::SeqCst) as f64) / 100.0;
+                        let strip_thickness =
+                            (((62.0 * dock_ratio) + 28.0) * scale).round() as i32;
+                        let edge_trigger = (10.0 * scale).round() as i32;
+                        let mut rect = RECT::default();
+                        let hwnd_win32 = HWND(raw_hwnd.0 as *mut _);
+                        let is_visible = unsafe { IsWindowVisible(hwnd_win32).as_bool() };
+
+                        if frontend_ready
+                            && is_visible
+                            && got_cursor
+                            && unsafe { GetWindowRect(hwnd_win32, &mut rect).is_ok() }
                         {
+                            let mon = unsafe { get_monitor_rect(hwnd_win32, rect) };
                             let inside_window = pt.x >= rect.left
                                 && pt.x <= rect.right
                                 && pt.y >= rect.top
                                 && pt.y <= rect.bottom;
 
-                            if overlay_open && mouse_down && !was_mouse_down && !inside_window {
+                            if overlay_open
+                                && just_clicked
+                                && !inside_window
+                                && !FILE_DIALOG_OPEN.load(Ordering::SeqCst)
+                            {
                                 OVERLAY_OPEN.store(false, Ordering::SeqCst);
                                 let _ = app.emit("dismiss-overlays", ());
                             }
-                            was_mouse_down = mouse_down;
 
-                            if !OVERLAY_OPEN.load(Ordering::SeqCst) {
-                                let in_dock_strip = match edge {
-                                    1 => {
-                                        pt.x >= rect.left
-                                            && pt.x <= rect.right
-                                            && pt.y >= rect.top
-                                            && pt.y <= (rect.top + strip_thickness)
-                                    }
-                                    2 => {
-                                        pt.x >= rect.left
-                                            && pt.x <= (rect.left + strip_thickness)
-                                            && pt.y >= rect.top
-                                            && pt.y <= rect.bottom
-                                    }
-                                    3 => {
-                                        pt.x >= (rect.right - strip_thickness)
-                                            && pt.x <= rect.right
-                                            && pt.y >= rect.top
-                                            && pt.y <= rect.bottom
-                                    }
-                                    _ => {
-                                        pt.x >= rect.left
-                                            && pt.x <= rect.right
-                                            && pt.y >= (rect.bottom - strip_thickness)
-                                            && pt.y <= rect.bottom
-                                    }
-                                };
+                            let in_dock_strip = match edge {
+                                1 => {
+                                    pt.x >= rect.left
+                                        && pt.x <= rect.right
+                                        && pt.y >= mon.top
+                                        && pt.y <= (rect.top + strip_thickness)
+                                }
+                                2 => {
+                                    pt.x >= mon.left
+                                        && pt.x <= (rect.left + strip_thickness)
+                                        && pt.y >= rect.top
+                                        && pt.y <= rect.bottom
+                                }
+                                3 => {
+                                    pt.x >= (rect.right - strip_thickness)
+                                        && pt.x <= mon.right
+                                        && pt.y >= rect.top
+                                        && pt.y <= rect.bottom
+                                }
+                                _ => {
+                                    pt.x >= rect.left
+                                        && pt.x <= rect.right
+                                        && pt.y >= (rect.bottom - strip_thickness)
+                                        && pt.y <= mon.bottom
+                                }
+                            };
+
+                            let in_edge_trigger = match edge {
+                                1 => {
+                                    pt.x >= rect.left
+                                        && pt.x <= rect.right
+                                        && pt.y >= mon.top
+                                        && pt.y <= (mon.top + edge_trigger)
+                                }
+                                2 => {
+                                    pt.x >= mon.left
+                                        && pt.x <= (mon.left + edge_trigger)
+                                        && pt.y >= rect.top
+                                        && pt.y <= rect.bottom
+                                }
+                                3 => {
+                                    pt.x >= (mon.right - edge_trigger)
+                                        && pt.x <= mon.right
+                                        && pt.y >= rect.top
+                                        && pt.y <= rect.bottom
+                                }
+                                _ => {
+                                    pt.x >= rect.left
+                                        && pt.x <= rect.right
+                                        && pt.y >= (mon.bottom - edge_trigger)
+                                        && pt.y <= mon.bottom
+                                }
+                            };
+
+                            let was_hovered = DOCK_HOVERED.load(Ordering::SeqCst);
+                            let now_hovered = if was_hovered {
+                                in_dock_strip
+                            } else {
+                                in_edge_trigger
+                            };
+                            if now_hovered != was_hovered {
+                                DOCK_HOVERED.store(now_hovered, Ordering::SeqCst);
+                                let _ = app.emit("dock-hover", now_hovered);
+                            }
+
+                            if OVERLAY_OPEN.load(Ordering::SeqCst) {
+                                should_ignore = false;
+                            } else if now_hovered {
                                 should_ignore = !in_dock_strip;
+                            } else {
+                                // When hidden, remain completely click-through so apps behind are never blocked
+                                should_ignore = true;
                             }
                         }
                     }
+
+                    if last_dock_ignore != Some(should_ignore) {
+                        last_dock_ignore = Some(should_ignore);
+                        let _ = window.set_ignore_cursor_events(should_ignore);
+                    }
                 }
 
-                if last_ignore != Some(should_ignore) {
-                    last_ignore = Some(should_ignore);
-                    let _ = window.set_ignore_cursor_events(should_ignore);
+                if let Some(header) = app.get_webview_window("header") {
+                    let header_overlay = HEADER_OVERLAY_OPEN.load(Ordering::SeqCst);
+                    let header_ready = HEADER_READY.load(Ordering::SeqCst);
+                    let mut should_ignore = true;
+
+                    if let Ok(raw_hwnd) = header.hwnd() {
+                        let scale = header.scale_factor().unwrap_or(1.0);
+                        let header_strip = (56.0 * scale).round() as i32;
+                        let top_trigger = (10.0 * scale).round() as i32;
+                        let right_safe_zone = (155.0 * scale).round() as i32;
+                        let mut rect = RECT::default();
+                        let hwnd_win32 = HWND(raw_hwnd.0 as *mut _);
+                        let is_visible = unsafe { IsWindowVisible(hwnd_win32).as_bool() };
+
+                        if header_ready
+                            && is_visible
+                            && got_cursor
+                            && unsafe { GetWindowRect(hwnd_win32, &mut rect).is_ok() }
+                        {
+                            let mon = unsafe { get_monitor_rect(hwnd_win32, rect) };
+                            let inside_window = pt.x >= rect.left
+                                && pt.x <= rect.right
+                                && pt.y >= rect.top
+                                && pt.y <= rect.bottom;
+
+                            if header_overlay && just_clicked && !inside_window {
+                                HEADER_OVERLAY_OPEN.store(false, Ordering::SeqCst);
+                                let _ = app.emit("dismiss-header-overlays", ());
+                            }
+
+                            let custom_rects = header_island_rects()
+                                .lock()
+                                .map(|g| g.clone())
+                                .unwrap_or_default();
+
+                            let pad = (6.0 * scale).round() as i32;
+                            let hit_any_island = custom_rects.iter().any(|[rx, ry, rw, rh]| {
+                                let left = rect.left + (rx * scale).round() as i32 - pad;
+                                let top = mon.top.min(rect.top + (ry * scale).round() as i32 - pad);
+                                let right = left + (rw * scale).round() as i32 + pad * 2;
+                                let bottom = rect.top + (ry * scale).round() as i32 + (rh * scale).round() as i32 + pad;
+                                pt.x >= left && pt.x <= right && pt.y >= top && pt.y <= bottom
+                            });
+
+                            let in_top_trigger = pt.y >= mon.top
+                                && pt.y <= (mon.top + top_trigger)
+                                && pt.x >= mon.left
+                                && pt.x <= (mon.right - right_safe_zone);
+
+                            let in_top_band = pt.y >= mon.top
+                                && pt.y <= (rect.top + header_strip)
+                                && pt.x >= mon.left
+                                && pt.x <= mon.right;
+
+                            let was_hovered = HEADER_HOVERED.load(Ordering::SeqCst);
+                            let now_hovered = if was_hovered {
+                                hit_any_island || in_top_band
+                            } else {
+                                in_top_trigger
+                            };
+                            if now_hovered != was_hovered {
+                                HEADER_HOVERED.store(now_hovered, Ordering::SeqCst);
+                                let _ = app.emit("header-hover", now_hovered);
+                            }
+
+                            if HEADER_OVERLAY_OPEN.load(Ordering::SeqCst) {
+                                should_ignore = false;
+                            } else if now_hovered {
+                                should_ignore = !hit_any_island;
+                            } else {
+                                // When not hovered, islands retract and stay 100% click-through
+                                should_ignore = true;
+                            }
+                        }
+                    }
+
+                    if last_header_ignore != Some(should_ignore) {
+                        last_header_ignore = Some(should_ignore);
+                        let _ = header.set_ignore_cursor_events(should_ignore);
+                    }
                 }
             }
         }
@@ -638,23 +1157,40 @@ pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
             let app_data = app.path().app_data_dir()?;
-            let db = Database::init(app_data).expect("Failed to initialize SQLite");
-            app.manage(db);
+            let db = Arc::new(Database::init(app_data).expect("Failed to initialize SQLite"));
+            app.manage(db.clone());
+
+            #[cfg(windows)]
+            screentime::spawn_screentime_tracker(db);
 
             spawn_taskbar_watchdog();
             start_taskbar_guard();
-            set_windows_taskbar_visible(false);
 
             if let Some(window) = app.get_webview_window("dock") {
+                let _ = window.set_ignore_cursor_events(true);
                 apply_dock_backdrop(&window);
                 let _ = sync_dock_geometry(
                     app.handle().clone(),
-                    560.0,
-                    472.0,
+                    640.0,
+                    420.0,
                     "bottom".to_string(),
                     10.0,
                     0.0,
                     1.0,
+                );
+            }
+
+            if let Some(header) = app.get_webview_window("header") {
+                let _ = header.set_ignore_cursor_events(true);
+                apply_dock_backdrop(&header);
+                let _ = sync_header_geometry(
+                    app.handle().clone(),
+                    9999.0,
+                    430.0,
+                    8.0,
+                    Some(260.0),
+                    Some(440.0),
+                    Some(1.0),
                 );
             }
 
@@ -668,6 +1204,10 @@ pub fn run() {
                 LAST_Y.store(i32::MIN, Ordering::SeqCst);
                 LAST_W.store(0, Ordering::SeqCst);
                 LAST_H.store(0, Ordering::SeqCst);
+                HEADER_LAST_X.store(i32::MIN, Ordering::SeqCst);
+                HEADER_LAST_Y.store(i32::MIN, Ordering::SeqCst);
+                HEADER_LAST_W.store(0, Ordering::SeqCst);
+                HEADER_LAST_H.store(0, Ordering::SeqCst);
                 let _ = window.app_handle().emit("display-metrics-changed", ());
             }
             tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed => {
@@ -683,14 +1223,42 @@ pub fn run() {
             load_dock_state,
             save_dock_state,
             launch_app_target,
+            get_running_apps,
             pick_executable_file,
+            get_desktop_apps,
             resolve_app_icon,
+            get_now_playing,
+            control_media,
+            get_hardware_toggles,
+            set_hardware_toggle,
+            get_wifi_networks,
+            connect_wifi,
+            get_bluetooth_devices,
+            toggle_bt_device,
+            get_volume,
+            set_volume,
+            get_notifications,
+            dismiss_notification,
+            open_action_center,
+            get_screen_time,
+            get_disk_storage,
+            get_systray_items,
+            click_systray_item,
+            get_fx_rates,
+            get_weather,
+            search_weather_cities,
             set_dock_overlay_open,
+            set_header_overlay_open,
+            sync_header_island_rects,
+            mark_dock_ready,
+            mark_header_ready,
             drag_dock_to_cursor,
             snap_dock_to_cursor,
             sync_dock_geometry,
+            sync_header_geometry,
             update_appbar_reservation,
             quit_dock_cleanly,
+            system_power_action,
         ])
         .run(tauri::generate_context!())
         .expect("error while running AuraDock");

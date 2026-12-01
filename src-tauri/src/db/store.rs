@@ -1,6 +1,15 @@
 use rusqlite::{params, Connection};
+use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::Mutex;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppUsageRow {
+    pub exe_name: String,
+    pub display_name: String,
+    pub seconds: u64,
+}
 
 pub struct Database {
     conn: Mutex<Connection>,
@@ -13,11 +22,21 @@ impl Database {
         let conn = Connection::open(db_path).map_err(|e| e.to_string())?;
 
         conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS kv_state (
+            "PRAGMA journal_mode = WAL;
+
+             CREATE TABLE IF NOT EXISTS kv_state (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL,
                 updated_at INTEGER NOT NULL
-            );",
+             );
+
+             CREATE TABLE IF NOT EXISTS screen_time_daily (
+                date_key TEXT NOT NULL,
+                exe_name TEXT NOT NULL,
+                display_name TEXT NOT NULL,
+                seconds INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (date_key, exe_name)
+             );",
         )
         .map_err(|e| e.to_string())?;
 
@@ -54,5 +73,58 @@ impl Database {
         )
         .map_err(|e| e.to_string())?;
         Ok(())
+    }
+
+    pub fn increment_screen_time(
+        &self,
+        date_key: &str,
+        exe_name: &str,
+        display_name: &str,
+        delta_seconds: u64,
+    ) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT INTO screen_time_daily (date_key, exe_name, display_name, seconds)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(date_key, exe_name) DO UPDATE SET
+               seconds = screen_time_daily.seconds + excluded.seconds,
+               display_name = excluded.display_name",
+            params![date_key, exe_name, display_name, delta_seconds as i64],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn get_daily_screen_time(&self, date_key: &str) -> Result<(u64, Vec<AppUsageRow>), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT exe_name, display_name, seconds
+                 FROM screen_time_daily
+                 WHERE date_key = ?1
+                 ORDER BY seconds DESC
+                 LIMIT 12",
+            )
+            .map_err(|e| e.to_string())?;
+
+        let rows = stmt
+            .query_map(params![date_key], |row| {
+                Ok(AppUsageRow {
+                    exe_name: row.get(0)?,
+                    display_name: row.get(1)?,
+                    seconds: row.get::<_, i64>(2)?.max(0) as u64,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+
+        let mut list = Vec::new();
+        let mut total = 0u64;
+        for row in rows {
+            if let Ok(item) = row {
+                total += item.seconds;
+                list.push(item);
+            }
+        }
+        Ok((total, list))
     }
 }

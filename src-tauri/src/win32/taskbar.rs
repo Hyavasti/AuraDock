@@ -1,4 +1,5 @@
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 static KEEP_TASKBAR_HIDDEN: AtomicBool = AtomicBool::new(false);
@@ -8,12 +9,23 @@ use windows::{
     core::PCWSTR,
     Win32::{
         Foundation::{BOOL, HWND, LPARAM},
-        UI::WindowsAndMessaging::{
-            EnumWindows, FindWindowW, GetClassNameW, IsWindowVisible, ShowWindow, SW_HIDE,
-            SW_SHOW,
+        UI::{
+            Shell::{SHAppBarMessage, ABM_GETSTATE, ABM_SETSTATE, ABS_AUTOHIDE, APPBARDATA},
+            WindowsAndMessaging::{
+                EnumWindows, FindWindowW, GetClassNameW, IsWindowVisible, ShowWindow, SW_HIDE,
+                SW_SHOW,
+            },
         },
     },
 };
+
+#[cfg(windows)]
+static ORIGINAL_TASKBAR_STATE: OnceLock<Mutex<Option<usize>>> = OnceLock::new();
+
+#[cfg(windows)]
+fn original_taskbar_state() -> &'static Mutex<Option<usize>> {
+    ORIGINAL_TASKBAR_STATE.get_or_init(|| Mutex::new(None))
+}
 
 #[cfg(windows)]
 fn to_wide(s: &str) -> Vec<u16> {
@@ -42,7 +54,33 @@ pub fn set_windows_taskbar_visible(visible: bool) {
         let primary_class = to_wide("Shell_TrayWnd");
         if let Ok(hwnd) = FindWindowW(PCWSTR(primary_class.as_ptr()), PCWSTR::null()) {
             if !hwnd.0.is_null() {
-                let _ = ShowWindow(hwnd, if visible { SW_SHOW } else { SW_HIDE });
+                let mut abd = APPBARDATA {
+                    cbSize: std::mem::size_of::<APPBARDATA>() as u32,
+                    hWnd: hwnd,
+                    ..Default::default()
+                };
+
+                if !visible {
+                    // Save original taskbar auto-hide state once, then switch Windows taskbar
+                    // to ABS_AUTOHIDE so rcWork expands to full monitor without WM_SETTINGCHANGE storms.
+                    if let Ok(mut guard) = original_taskbar_state().lock() {
+                        if guard.is_none() {
+                            let prev_state = SHAppBarMessage(ABM_GETSTATE, &mut abd);
+                            *guard = Some(prev_state);
+                        }
+                    }
+                    abd.lParam = LPARAM(ABS_AUTOHIDE as isize);
+                    SHAppBarMessage(ABM_SETSTATE, &mut abd);
+                    let _ = ShowWindow(hwnd, SW_HIDE);
+                } else {
+                    if let Ok(mut guard) = original_taskbar_state().lock() {
+                        if let Some(prev_state) = guard.take() {
+                            abd.lParam = LPARAM(prev_state as isize);
+                            SHAppBarMessage(ABM_SETSTATE, &mut abd);
+                        }
+                    }
+                    let _ = ShowWindow(hwnd, SW_SHOW);
+                }
             }
         }
         let _ = EnumWindows(

@@ -1,5 +1,7 @@
 import { create } from "zustand";
 import { invoke } from "@tauri-apps/api/core";
+import { emit } from "@tauri-apps/api/event";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import {
   AppIconKey,
   DockAppItem,
@@ -11,82 +13,73 @@ import {
 
 const DEFAULT_ENTRIES: DockEntry[] = [
   {
-    id: "app-explorer",
+    id: "app-edge",
     kind: "app",
-    name: "Files",
-    target: "explorer.exe",
-    iconKey: "explorer",
-    accentHue: 235,
-    isRunning: true,
-  },
-  {
-    id: "app-browser",
-    kind: "app",
-    name: "Browser",
+    name: "Edge",
     target: "msedge.exe",
     iconKey: "browser",
     accentHue: 205,
     isRunning: true,
   },
   {
-    id: "app-terminal",
+    id: "app-chrome",
     kind: "app",
-    name: "Terminal",
-    target: "wt.exe",
-    iconKey: "terminal",
-    accentHue: 160,
+    name: "Chrome",
+    target: "chrome.exe",
+    iconKey: "browser",
+    accentHue: 145,
     isRunning: true,
   },
   {
-    id: "app-code",
+    id: "app-vscode",
     kind: "app",
-    name: "Editor",
+    name: "VS Code",
     target: "code",
     iconKey: "code",
     accentHue: 215,
+    isRunning: true,
+  },
+  {
+    id: "app-android-studio",
+    kind: "app",
+    name: "Android Studio",
+    target: "studio64.exe",
+    iconKey: "terminal",
+    accentHue: 150,
     isRunning: false,
   },
   {
-    id: "folder-comms",
+    id: "folder-games",
     kind: "folder",
-    name: "Workspace",
+    name: "Games",
     apps: [
       {
-        id: "app-notes",
+        id: "app-steam",
         kind: "app",
-        name: "Notes",
-        target: "notepad.exe",
-        iconKey: "notes",
-        accentHue: 75,
+        name: "Steam",
+        target: "steam://open/main",
+        iconKey: "music",
+        accentHue: 230,
         isRunning: false,
       },
       {
-        id: "app-mail",
+        id: "app-xbox",
         kind: "app",
-        name: "Mail",
-        target: "mailto:",
-        iconKey: "mail",
-        accentHue: 245,
-        isRunning: true,
-      },
-      {
-        id: "app-calendar",
-        kind: "app",
-        name: "Calendar",
-        target: "outlookcal:",
-        iconKey: "calendar",
-        accentHue: 25,
+        name: "Xbox",
+        target: "xbox:",
+        iconKey: "music",
+        accentHue: 140,
         isRunning: false,
       },
     ],
   },
   {
-    id: "app-music",
+    id: "app-explorer",
     kind: "app",
-    name: "Media",
-    target: "mswindowsmusic:",
-    iconKey: "music",
-    accentHue: 345,
+    name: "Files",
+    target: "explorer.exe",
+    iconKey: "explorer",
+    accentHue: 235,
     isRunning: false,
   },
 ];
@@ -96,6 +89,14 @@ const DEFAULT_SETTINGS: DockSettings = {
   edgeOffset: 10,
   axisOffset: 0,
   dockScale: 100,
+  headerScale: 100,
+  servicesScale: 100,
+  mediaIslandScale: 100,
+  islandPositions: {
+    media: 50,
+    services: 18,
+    controls: 82,
+  },
   cornerRadius: 22,
   reserveAppBar: false,
   autoHide: false,
@@ -131,10 +132,12 @@ interface DockStore {
   persist: () => Promise<void>;
   setIsEditing: (editing: boolean) => void;
   setFileDialogOpen: (open: boolean) => void;
-  addApp: (input: NewAppInput) => Promise<void>;
+  addApp: (input: NewAppInput) => Promise<{ added: boolean; error?: string }>;
+  importDesktopApps: () => Promise<number>;
   removeEntry: (entryId: string) => void;
   reorderEntries: (fromIndex: number, toIndex: number) => void;
   launchApp: (app: DockAppItem) => Promise<void>;
+  syncRunningApps: () => Promise<void>;
   setOpenFolder: (folderId: string | null) => void;
   setDraggedApp: (appId: string | null) => void;
   setHoveredTarget: (targetId: string | null) => void;
@@ -147,6 +150,25 @@ interface DockStore {
   dismissOverlays: () => void;
   updateSettings: (partial: Partial<DockSettings>) => void;
   quitDock: () => Promise<void>;
+}
+
+function normalizeTarget(raw: string): string {
+  return raw.trim().replace(/^"+|"+$/g, "").toLowerCase();
+}
+
+export function isAppInEntries(entries: DockEntry[], target: string): boolean {
+  const norm = normalizeTarget(target);
+  if (!norm) return false;
+  for (const entry of entries) {
+    if (entry.kind === "app") {
+      if (normalizeTarget(entry.target) === norm) return true;
+    } else {
+      for (const child of entry.apps) {
+        if (normalizeTarget(child.target) === norm) return true;
+      }
+    }
+  }
+  return false;
 }
 
 let persistTimer: number | null = null;
@@ -170,12 +192,83 @@ export const useDockStore = create<DockStore>((set, get) => ({
         if (Array.isArray(parsed.entries) && parsed.entries.length > 0) {
           set({
             entries: parsed.entries,
-            settings: { ...DEFAULT_SETTINGS, ...parsed.settings },
+            settings: {
+              ...DEFAULT_SETTINGS,
+              ...parsed.settings,
+              islandPositions: {
+                ...DEFAULT_SETTINGS.islandPositions,
+                ...parsed.settings?.islandPositions,
+              },
+            },
           });
         }
       }
     } catch {
       // Fallback to default entries when running in browser preview
+    }
+
+    const forceReextract =
+      typeof localStorage !== "undefined" &&
+      localStorage.getItem("auradock_icon_v2") !== "1";
+
+    // Backfill original Windows icons for any pinned apps missing iconDataUrl
+    const currentEntries = get().entries;
+    const missingApps: { id: string; target: string }[] = [];
+    for (const entry of currentEntries) {
+      if (entry.kind === "app" && (!entry.iconDataUrl || forceReextract)) {
+        missingApps.push({ id: entry.id, target: entry.target });
+      } else if (entry.kind === "folder") {
+        for (const child of entry.apps) {
+          if (!child.iconDataUrl || forceReextract) {
+            missingApps.push({ id: child.id, target: child.target });
+          }
+        }
+      }
+    }
+
+    if (forceReextract && typeof localStorage !== "undefined") {
+      try {
+        localStorage.setItem("auradock_icon_v2", "1");
+      } catch {
+        // Ignore storage errors
+      }
+    }
+
+    if (missingApps.length > 0) {
+      let updatedAny = false;
+      const resolvedMap = new Map<string, string>();
+      await Promise.all(
+        missingApps.map(async ({ id, target }) => {
+          try {
+            const url = await invoke<string | null>("resolve_app_icon", { target });
+            if (url) {
+              resolvedMap.set(id, url);
+              updatedAny = true;
+            }
+          } catch {
+            // Ignore outside Tauri
+          }
+        })
+      );
+
+      if (updatedAny) {
+        set((state) => ({
+          entries: state.entries.map((entry) => {
+            if (entry.kind === "app") {
+              const url = resolvedMap.get(entry.id);
+              return url ? { ...entry, iconDataUrl: url } : entry;
+            }
+            return {
+              ...entry,
+              apps: entry.apps.map((child) => {
+                const url = resolvedMap.get(child.id);
+                return url ? { ...child, iconDataUrl: url } : child;
+              }),
+            };
+          }),
+        }));
+        void get().persist();
+      }
     }
   },
 
@@ -184,6 +277,13 @@ export const useDockStore = create<DockStore>((set, get) => ({
     const payload = JSON.stringify({ entries, settings } satisfies PersistedDockState);
     try {
       await invoke("save_dock_state", { payload });
+      let source = "dock";
+      try {
+        source = getCurrentWebviewWindow().label;
+      } catch {
+        // Ignore outside Tauri runtime
+      }
+      await emit("dock-state-updated", { source });
     } catch {
       // Ignore outside Tauri runtime
     }
@@ -201,39 +301,92 @@ export const useDockStore = create<DockStore>((set, get) => ({
 
   addApp: async (input) => {
     const trimmedName = input.name.trim();
-    const trimmedTarget = input.target.trim();
-    if (!trimmedName || !trimmedTarget) return;
-
-    let iconDataUrl: string | undefined;
-    try {
-      const extracted = await invoke<string | null>("resolve_app_icon", {
-        target: trimmedTarget,
-      });
-      if (extracted) {
-        iconDataUrl = extracted;
-      }
-    } catch {
-      // Fallback to vector icon
+    const trimmedTarget = input.target.trim().replace(/^"+|"+$/g, "");
+    if (!trimmedName || !trimmedTarget) {
+      return { added: false, error: "Please provide an app path or command." };
     }
 
+    if (isAppInEntries(get().entries, trimmedTarget)) {
+      return { added: false, error: `${trimmedName} is already in your dock.` };
+    }
+
+    const newId = `app-${Date.now()}`;
     const newEntry: DockAppItem = {
-      id: `app-${Date.now()}`,
+      id: newId,
       kind: "app",
       name: trimmedName,
       target: trimmedTarget,
       args: input.args,
       iconKey: input.iconKey,
-      iconDataUrl,
       accentHue: input.accentHue,
       isRunning: false,
     };
 
+    // Collapse modal and pin immediately so the first click always succeeds
     set((state) => ({
       entries: [...state.entries, newEntry],
       activeModal: null,
       contextMenu: { open: false, x: 0, y: 0 },
     }));
-    void get().persist();
+    await get().persist();
+
+    // Resolve native executable icon in the background
+    try {
+      const extracted = await invoke<string | null>("resolve_app_icon", {
+        target: trimmedTarget,
+      });
+      if (extracted) {
+        set((state) => ({
+          entries: state.entries.map((entry) =>
+            entry.kind === "app" && entry.id === newId
+              ? { ...entry, iconDataUrl: extracted }
+              : entry
+          ),
+        }));
+        void get().persist();
+      }
+    } catch {
+      // Keep fallback vector icon
+    }
+
+    return { added: true };
+  },
+
+  importDesktopApps: async () => {
+    interface DesktopAppItem {
+      name: string;
+      target: string;
+      iconDataUrl?: string | null;
+    }
+    const items = await invoke<DesktopAppItem[]>("get_desktop_apps").catch(() => []);
+    if (!items.length) return 0;
+
+    const current = get().entries;
+    const toAdd: DockAppItem[] = [];
+    let offset = 0;
+
+    for (const item of items) {
+      if (isAppInEntries([...current, ...toAdd], item.target)) continue;
+      offset += 1;
+      toAdd.push({
+        id: `app-${Date.now()}-${offset}`,
+        kind: "app",
+        name: item.name,
+        target: item.target,
+        iconKey: "explorer",
+        iconDataUrl: item.iconDataUrl ?? undefined,
+        accentHue: (200 + offset * 25) % 360,
+        isRunning: false,
+      });
+    }
+
+    if (toAdd.length > 0) {
+      set((state) => ({
+        entries: [...state.entries, ...toAdd],
+      }));
+      await get().persist();
+    }
+    return toAdd.length;
   },
 
   removeEntry: (entryId) => {
@@ -295,6 +448,55 @@ export const useDockStore = create<DockStore>((set, get) => ({
       // Safe no-op in web preview
     }
     await get().persist();
+    window.setTimeout(() => void get().syncRunningApps(), 1200);
+  },
+
+  syncRunningApps: async () => {
+    const runningList = await invoke<string[]>("get_running_apps").catch(() => null);
+    if (!runningList) return;
+    const runningSet = new Set(runningList.map((s) => s.toLowerCase()));
+
+    const matchesRunning = (target: string, name: string): boolean => {
+      const clean = target.trim().replace(/^"+|"+$/g, "").toLowerCase();
+      const base = clean.split(/[\\/]/).pop() ?? clean;
+      if (runningSet.has(base)) return true;
+      if (!base.endsWith(".exe") && !base.includes(":") && runningSet.has(`${base}.exe`)) {
+        return true;
+      }
+      if (clean.includes("spotify") && runningSet.has("spotify.exe")) return true;
+      if (clean.includes("steam") && runningSet.has("steam.exe")) return true;
+      if (clean.includes("xbox") && runningSet.has("xboxapp.exe")) return true;
+      const normName = name.trim().toLowerCase().replace(/\s+/g, "");
+      if (normName && runningSet.has(`${normName}.exe`)) return true;
+      return false;
+    };
+
+    let changed = false;
+    const nextEntries = get().entries.map((entry) => {
+      if (entry.kind === "app") {
+        const running = matchesRunning(entry.target, entry.name);
+        if (running !== entry.isRunning) {
+          changed = true;
+          return { ...entry, isRunning: running };
+        }
+        return entry;
+      }
+      let folderChanged = false;
+      const nextApps = entry.apps.map((child) => {
+        const running = matchesRunning(child.target, child.name);
+        if (running !== child.isRunning) {
+          folderChanged = true;
+          changed = true;
+          return { ...child, isRunning: running };
+        }
+        return child;
+      });
+      return folderChanged ? { ...entry, apps: nextApps } : entry;
+    });
+
+    if (changed) {
+      set({ entries: nextEntries });
+    }
   },
 
   setOpenFolder: (folderId) =>

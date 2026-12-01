@@ -1,7 +1,7 @@
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { FolderOpen, Plus } from "lucide-react";
-import { useDockStore } from "../../store/useDockStore";
+import { isAppInEntries, useDockStore } from "../../store/useDockStore";
 import { AppIconKey } from "../../types/dock";
 
 const QUICK_PRESETS: {
@@ -36,6 +36,7 @@ export const AddAppModal: React.FC = () => {
   const setActiveModal = useDockStore((s) => s.setActiveModal);
   const setFileDialogOpen = useDockStore((s) => s.setFileDialogOpen);
   const addApp = useDockStore((s) => s.addApp);
+  const entries = useDockStore((s) => s.entries);
   const settings = useDockStore((s) => s.settings);
 
   const [name, setName] = useState("");
@@ -43,6 +44,8 @@ export const AddAppModal: React.FC = () => {
   const [iconKey, setIconKey] = useState<AppIconKey>("browser");
   const [accentHue, setAccentHue] = useState(215);
   const [isSaving, setIsSaving] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const submittingRef = useRef(false);
 
   if (activeModal !== "add-app") return null;
 
@@ -69,9 +72,10 @@ export const AddAppModal: React.FC = () => {
     try {
       const picked = await invoke<string | null>("pick_executable_file");
       if (picked) {
-        setTarget(picked);
+        const cleanPicked = picked.trim().replace(/^"+|"+$/g, "");
+        setTarget(cleanPicked);
         if (!name.trim()) {
-          const baseName = picked
+          const baseName = cleanPicked
             .split(/[\\/]/)
             .pop()
             ?.replace(/\.(exe|lnk|bat|cmd)$/i, "");
@@ -83,35 +87,65 @@ export const AddAppModal: React.FC = () => {
     } catch {
       // Safe no-op outside Tauri
     } finally {
-      window.setTimeout(() => setFileDialogOpen(false), 180);
+      window.focus();
+      window.setTimeout(() => setFileDialogOpen(false), 250);
+    }
+  };
+
+  const commitApp = async () => {
+    const cleanTarget = target.trim().replace(/^"+|"+$/g, "");
+    if (!cleanTarget || submittingRef.current) return;
+    let resolvedName = name.trim();
+    if (!resolvedName) {
+      const baseName = cleanTarget
+        .split(/[\\/]/)
+        .pop()
+        ?.replace(/\.(exe|lnk|bat|cmd)$/i, "");
+      resolvedName = baseName
+        ? baseName.charAt(0).toUpperCase() + baseName.slice(1)
+        : "App";
+    }
+    submittingRef.current = true;
+    setIsSaving(true);
+    setErrorMsg(null);
+    try {
+      const res = await addApp({ name: resolvedName, target: cleanTarget, iconKey, accentHue });
+      if (res.added) {
+        setName("");
+        setTarget("");
+      } else if (res.error) {
+        setErrorMsg(res.error);
+      }
+    } finally {
+      submittingRef.current = false;
+      setIsSaving(false);
     }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim() || !target.trim() || isSaving) return;
-    setIsSaving(true);
-    try {
-      await addApp({ name, target, iconKey, accentHue });
-      setName("");
-      setTarget("");
-    } finally {
-      setIsSaving(false);
-    }
+    await commitApp();
   };
 
   const handlePresetClick = async (preset: (typeof QUICK_PRESETS)[number]) => {
-    if (isSaving) return;
+    if (submittingRef.current) return;
+    submittingRef.current = true;
     setIsSaving(true);
+    setErrorMsg(null);
     try {
-      await addApp(preset);
+      const res = await addApp(preset);
+      if (!res.added && res.error) {
+        setErrorMsg(res.error);
+      }
     } finally {
+      submittingRef.current = false;
       setIsSaving(false);
     }
   };
 
   return (
     <div
+      onMouseDown={(e) => e.stopPropagation()}
       style={{
         background: "var(--surface-popover)",
         border: "1px solid var(--border-hairline-strong)",
@@ -132,24 +166,36 @@ export const AddAppModal: React.FC = () => {
         </button>
       </div>
 
+      {errorMsg && (
+        <div className="mt-2 rounded-lg border border-amber-400/30 bg-amber-500/15 px-2.5 py-1.5 text-[11px] text-amber-200">
+          {errorMsg}
+        </div>
+      )}
+
       {/* Quick Presets */}
       <div className="mt-2.5 flex flex-col gap-1">
         <span className="text-[10px] font-medium text-[var(--text-muted)]">
           Quick Add
         </span>
         <div className="grid grid-cols-3 gap-1">
-          {QUICK_PRESETS.map((preset) => (
-            <button
-              key={preset.name}
-              type="button"
-              disabled={isSaving}
-              onClick={() => void handlePresetClick(preset)}
-              className="flex cursor-pointer items-center justify-center gap-1 rounded-[8px] border border-[var(--border-hairline)] bg-[oklch(0.16_0.01_250)] px-2 py-1 text-[11px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent-active)] hover:text-[var(--text-primary)] disabled:opacity-50"
-            >
-              <Plus className="h-2.5 w-2.5 text-[var(--accent-active)]" />
-              <span className="truncate">{preset.name}</span>
-            </button>
-          ))}
+          {QUICK_PRESETS.map((preset) => {
+            const alreadyAdded = isAppInEntries(entries, preset.target);
+            return (
+              <button
+                key={preset.name}
+                type="button"
+                disabled={isSaving || alreadyAdded}
+                title={alreadyAdded ? `${preset.name} is already in your dock` : `Add ${preset.name}`}
+                onClick={() => void handlePresetClick(preset)}
+                className="flex cursor-pointer items-center justify-center gap-1 rounded-[8px] border border-[var(--border-hairline)] bg-[oklch(0.16_0.01_250)] px-2 py-1 text-[11px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent-active)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                {!alreadyAdded && <Plus className="h-2.5 w-2.5 text-[var(--accent-active)]" />}
+                <span className="truncate">
+                  {alreadyAdded ? `${preset.name} ✓` : preset.name}
+                </span>
+              </button>
+            );
+          })}
         </div>
       </div>
 
@@ -241,7 +287,7 @@ export const AddAppModal: React.FC = () => {
 
         <button
           type="submit"
-          disabled={!name.trim() || !target.trim() || isSaving}
+          disabled={!target.trim() || isSaving}
           className="mt-1 flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-[10px] bg-[var(--accent-active)] py-1.5 text-xs font-semibold text-[oklch(0.14_0.02_250)] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
         >
           <Plus className="h-3.5 w-3.5" />

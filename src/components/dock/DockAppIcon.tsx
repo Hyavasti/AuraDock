@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useState } from "react";
 import { motion } from "framer-motion";
 import {
   Folder,
@@ -37,6 +37,8 @@ export const DockAppIcon: React.FC<DockAppIconProps> = ({ app, size = "dock" }) 
   const setDraggedApp = useDockStore((s) => s.setDraggedApp);
   const setHoveredTarget = useDockStore((s) => s.setHoveredTarget);
   const groupAppsIntoFolder = useDockStore((s) => s.groupAppsIntoFolder);
+
+  const [vacuumLaunching, setVacuumLaunching] = useState(false);
 
   const IconComponent = ICON_MAP[app.iconKey] ?? Folder;
   const canGroupDrag = size === "dock" && !isEditing;
@@ -85,14 +87,36 @@ export const DockAppIcon: React.FC<DockAppIconProps> = ({ app, size = "dock" }) 
     setHoveredTarget(null);
   };
 
+  const handleLaunchClick = () => {
+    if (!isEditing) {
+      setVacuumLaunching(true);
+      window.setTimeout(() => setVacuumLaunching(false), 480);
+    }
+    void launchApp(app);
+  };
+
   return (
     <motion.button
       type="button"
       title={app.name}
-      onClick={() => void launchApp(app)}
-      whileHover={isEditing ? undefined : { y: -3, scale: 1.06 }}
+      onClick={handleLaunchClick}
+      animate={
+        vacuumLaunching
+          ? {
+              scaleX: [1, 1.18, 0.46, 1.08, 1],
+              scaleY: [1, 0.84, 1.38, 0.92, 1],
+              y: [0, 3, -22, -4, 0],
+              opacity: [1, 1, 0.68, 1, 1],
+            }
+          : { scaleX: 1, scaleY: 1, y: 0, opacity: 1 }
+      }
+      whileHover={isEditing || vacuumLaunching ? undefined : { y: -3, scale: 1.06 }}
       whileTap={isEditing ? undefined : { scale: 0.94 }}
-      transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+      transition={
+        vacuumLaunching
+          ? { duration: 0.46, ease: [0.22, 1, 0.36, 1] }
+          : { duration: 0.18, ease: [0.22, 1, 0.36, 1] }
+      }
       style={{
         background: app.iconDataUrl
           ? "oklch(0.20 0.015 250 / 0.78)"

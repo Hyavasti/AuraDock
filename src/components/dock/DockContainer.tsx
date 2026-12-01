@@ -2,8 +2,9 @@ import React, { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { motion } from "framer-motion";
-import { Check, Plus, Search, X } from "lucide-react";
+import { Check, GripHorizontal, GripVertical, Plus, X } from "lucide-react";
 import { useDockStore } from "../../store/useDockStore";
+import { useTelemetryStore } from "../../store/useTelemetryStore";
 import { DockAppIcon } from "./DockAppIcon";
 import { FolderPill } from "./FolderPill";
 import { FolderPopover } from "./FolderPopover";
@@ -23,58 +24,119 @@ export const DockContainer: React.FC = () => {
   const contextMenuOpen = useDockStore((s) => s.contextMenu.open);
   const activeModal = useDockStore((s) => s.activeModal);
   const openContextMenu = useDockStore((s) => s.openContextMenu);
-  const dismissOverlays = useDockStore((s) => s.dismissOverlays);
+  const dismissDockOverlays = useDockStore((s) => s.dismissOverlays);
   const updateSettings = useDockStore((s) => s.updateSettings);
+
+  const activeWidgetPopover = useTelemetryStore((s) => s.activePopover);
+  const setActiveWidgetPopover = useTelemetryStore((s) => s.setActivePopover);
+  const hydrate = useDockStore((s) => s.hydrate);
+  const syncRunningApps = useDockStore((s) => s.syncRunningApps);
 
   const pillRef = useRef<HTMLElement>(null);
   const [displayTick, setDisplayTick] = useState(0);
   const [isDraggingDock, setIsDraggingDock] = useState(false);
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   const [dropTargetIndex, setDropTargetIndex] = useState<number | null>(null);
+  const [isDockHovered, setIsDockHovered] = useState(false);
+  const hoverHideTimer = useRef<number | null>(null);
 
   const baseEdge = settings.position.split("-")[0];
   const alignPart = settings.position.split("-")[1];
   const isVertical = baseEdge === "left" || baseEdge === "right";
   const hasOverlay =
-    openFolderId !== null || contextMenuOpen || activeModal !== null;
+    openFolderId !== null ||
+    contextMenuOpen ||
+    activeModal !== null ||
+    activeWidgetPopover !== null;
   const scaleRatio = (settings.dockScale ?? 100) / 100;
   const pillOffsetPx = Math.round(62 * scaleRatio) + 12;
 
-  // Listen for live DPI or display resolution changes
+  const dismissAllOverlays = React.useCallback(() => {
+    dismissDockOverlays();
+    if (useTelemetryStore.getState().activePopover !== null) {
+      void setActiveWidgetPopover(null);
+    }
+  }, [dismissDockOverlays, setActiveWidgetPopover]);
+
+  // Listen for live DPI/display changes, cross-window state sync, and HeaderBar actions
   useEffect(() => {
-    let unlisten: (() => void) | undefined;
+    let unlistenMetrics: (() => void) | undefined;
     void listen("display-metrics-changed", () => {
       setDisplayTick((t) => t + 1);
     }).then((fn) => {
-      unlisten = fn;
+      unlistenMetrics = fn;
+    });
+
+    let unlistenState: (() => void) | undefined;
+    void listen<{ source?: string }>("dock-state-updated", (event) => {
+      if (event.payload?.source !== "dock") {
+        void hydrate();
+      }
+    }).then((fn) => {
+      unlistenState = fn;
+    });
+
+    let unlistenAction: (() => void) | undefined;
+    void listen<{ type: string }>("dock-action", (event) => {
+      const actionType = event.payload?.type;
+      if (actionType === "add-app") {
+        setActiveModal("add-app");
+      } else if (actionType === "toggle-edit") {
+        setIsEditing(!useDockStore.getState().isEditing);
+      }
+    }).then((fn) => {
+      unlistenAction = fn;
+    });
+
+    let unlistenHover: (() => void) | undefined;
+    void listen<boolean>("dock-hover", (event) => {
+      if (hoverHideTimer.current) {
+        window.clearTimeout(hoverHideTimer.current);
+        hoverHideTimer.current = null;
+      }
+      if (event.payload) {
+        setIsDockHovered(true);
+      } else {
+        hoverHideTimer.current = window.setTimeout(() => {
+          setIsDockHovered(false);
+        }, 320);
+      }
+    }).then((fn) => {
+      unlistenHover = fn;
     });
 
     const onResize = () => setDisplayTick((t) => t + 1);
     window.addEventListener("resize", onResize);
 
+    void syncRunningApps();
+    const runningTimer = window.setInterval(() => void syncRunningApps(), 3000);
+
     return () => {
       window.removeEventListener("resize", onResize);
-      if (unlisten) unlisten();
+      window.clearInterval(runningTimer);
+      if (hoverHideTimer.current) window.clearTimeout(hoverHideTimer.current);
+      if (unlistenMetrics) unlistenMetrics();
+      if (unlistenState) unlistenState();
+      if (unlistenAction) unlistenAction();
+      if (unlistenHover) unlistenHover();
     };
-  }, []);
+  }, [hydrate, setActiveModal, setIsEditing, syncRunningApps]);
 
-  // 1. Keep native HWND sized to max scale (1.35x) so scaling or adding icons fits cleanly
+  // 1. Keep native HWND sized to max scale (1.35x) including popover/modal envelope
   useEffect(() => {
     if (isDraggingDock) return;
     const itemCount = entries.length + (isEditing ? 1 : 0);
-    const basePillLength = Math.max(
-      460,
-      itemCount * 56 + (isVertical ? 96 : 160)
-    );
+
+    const basePillLength = Math.max(360, itemCount * 56 + 68);
     const maxPillLength = Math.round(basePillLength * 1.35);
     const maxPillThickness = Math.round(62 * 1.35);
 
     const widthLogical = isVertical
-      ? Math.max(380, maxPillThickness + 300)
-      : Math.max(380, maxPillLength);
+      ? Math.max(360, maxPillThickness + 340)
+      : Math.max(420, maxPillLength);
     const heightLogical = isVertical
-      ? Math.max(380, maxPillLength)
-      : Math.max(480, maxPillThickness + 410);
+      ? Math.max(460, maxPillLength)
+      : Math.max(460, maxPillThickness + 390);
 
     void invoke("sync_dock_geometry", {
       widthLogical,
@@ -118,26 +180,26 @@ export const DockContainer: React.FC = () => {
     void invoke("set_dock_overlay_open", {
       open: hasOverlay || isDraggingDock || isEditing,
     }).catch(() => {});
-  }, [hasOverlay, isDraggingDock, isEditing]);
+  }, [hasOverlay, isDraggingDock, isEditing, isFileDialogOpen]);
 
   // 4. Auto-collapse overlays on Escape, window blur, OR global desktop click outside the dock
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         if (hasOverlay) {
-          dismissOverlays();
+          dismissAllOverlays();
         } else if (isEditing) {
           setIsEditing(false);
         }
       }
     };
     const onWindowBlur = () => {
-      if (!isDraggingDock && !isFileDialogOpen) dismissOverlays();
+      if (!isDraggingDock && !isFileDialogOpen) dismissAllOverlays();
     };
 
     let unlisten: (() => void) | undefined;
     void listen("dismiss-overlays", () => {
-      if (!isDraggingDock && !isFileDialogOpen) dismissOverlays();
+      if (!isDraggingDock && !isFileDialogOpen) dismissAllOverlays();
     }).then((fn) => {
       unlisten = fn;
     });
@@ -150,7 +212,7 @@ export const DockContainer: React.FC = () => {
       if (unlisten) unlisten();
     };
   }, [
-    dismissOverlays,
+    dismissAllOverlays,
     isDraggingDock,
     isFileDialogOpen,
     hasOverlay,
@@ -162,10 +224,17 @@ export const DockContainer: React.FC = () => {
   const handleDockBackgroundMouseDown = (e: React.MouseEvent<HTMLElement>) => {
     if (e.button !== 0 || isEditing) return;
     const target = e.target as HTMLElement;
-    if (target.closest("button") || target.closest("[data-dock-item]")) return;
+    if (
+      target.closest("button") ||
+      target.closest("input") ||
+      target.closest("[data-dock-item]") ||
+      target.closest("[data-widget-strip]")
+    ) {
+      return;
+    }
 
     e.preventDefault();
-    dismissOverlays();
+    dismissAllOverlays();
     setIsDraggingDock(true);
 
     const startScreenX = e.screenX;
@@ -186,6 +255,7 @@ export const DockContainer: React.FC = () => {
     const onMouseUp = (upEvt: MouseEvent) => {
       window.removeEventListener("mousemove", onMouseMove);
       window.removeEventListener("mouseup", onMouseUp);
+      window.removeEventListener("blur", onDragAbort);
       setIsDraggingDock(false);
 
       if (moved) {
@@ -203,13 +273,64 @@ export const DockContainer: React.FC = () => {
       }
     };
 
+    const onDragAbort = () => {
+      window.removeEventListener("mousemove", onMouseMove);
+      window.removeEventListener("mouseup", onMouseUp);
+      window.removeEventListener("blur", onDragAbort);
+      setIsDraggingDock(false);
+    };
+
     window.addEventListener("mousemove", onMouseMove);
     window.addEventListener("mouseup", onMouseUp);
+    window.addEventListener("blur", onDragAbort);
+  };
+
+  // 6. Pointer-based dock item reordering in Edit Mode (isolated from × remove button)
+  const handleEntryPointerDown = (
+    e: React.PointerEvent<HTMLDivElement>,
+    startIdx: number
+  ) => {
+    if (!isEditing || e.button !== 0) return;
+
+    e.preventDefault();
+    e.stopPropagation();
+
+    setDragIndex(startIdx);
+    setDropTargetIndex(startIdx);
+    let currentTarget = startIdx;
+
+    const onPointerMove = (moveEvt: PointerEvent) => {
+      const hit = document.elementFromPoint(moveEvt.clientX, moveEvt.clientY);
+      const slot = hit?.closest("[data-entry-slot]") as HTMLElement | null;
+      if (slot) {
+        const idx = Number(slot.dataset.entrySlot);
+        if (!Number.isNaN(idx) && idx !== currentTarget) {
+          currentTarget = idx;
+          setDropTargetIndex(idx);
+        }
+      }
+    };
+
+    const onPointerUp = () => {
+      window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("pointerup", onPointerUp);
+      if (currentTarget !== startIdx) {
+        reorderEntries(startIdx, currentTarget);
+      }
+      setDragIndex(null);
+      setDropTargetIndex(null);
+    };
+
+    window.addEventListener("pointermove", onPointerMove);
+    window.addEventListener("pointerup", onPointerUp);
   };
 
   const handleContextMenu = (e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
+    if (activeWidgetPopover !== null) {
+      void setActiveWidgetPopover(null);
+    }
     openContextMenu(e.clientX, e.clientY);
   };
 
@@ -284,17 +405,29 @@ export const DockContainer: React.FC = () => {
           ? "bottom-3"
           : "top-1/2 -translate-y-1/2";
 
+  const dockVisible = isDockHovered || hasOverlay || isEditing || isDraggingDock;
+  const hiddenOffset =
+    baseEdge === "top"
+      ? { y: -88, x: 0 }
+      : baseEdge === "left"
+        ? { x: -88, y: 0 }
+        : baseEdge === "right"
+          ? { x: 88, y: 0 }
+          : { y: 88, x: 0 };
+
   return (
     <div
       onMouseDown={(e) => {
         if (e.target === e.currentTarget && !isFileDialogOpen) {
-          dismissOverlays();
+          dismissAllOverlays();
         }
       }}
       className={`relative flex h-full w-full ${containerAlignment}`}
     >
-      <FolderPopover />
-      <DockContextMenu />
+      <div onMouseDown={(e) => e.stopPropagation()}>
+        <FolderPopover />
+        <DockContextMenu />
+      </div>
 
       {/* Floating Edit Mode Pill */}
       {isEditing && !hasOverlay && (
@@ -325,12 +458,11 @@ export const DockContainer: React.FC = () => {
         aria-label="Smart Dock"
         onMouseDown={handleDockBackgroundMouseDown}
         onContextMenu={handleContextMenu}
-        title={
-          isEditing
-            ? "Drag icons to reorder"
-            : "Drag background to snap to any screen edge or corner"
+        animate={
+          dockVisible
+            ? { scale: scaleRatio, x: 0, y: 0, opacity: 1 }
+            : { scale: scaleRatio, x: hiddenOffset.x, y: hiddenOffset.y, opacity: 0 }
         }
-        animate={{ scale: scaleRatio }}
         transition={{
           type: "spring",
           stiffness: 420,
@@ -339,45 +471,39 @@ export const DockContainer: React.FC = () => {
         }}
         style={{
           transformOrigin,
-          background: "var(--surface-dock)",
+          background: isEditing || isDraggingDock ? "var(--surface-dock)" : "oklch(0.14 0.01 250 / 0.24)",
           border: isEditing
             ? "1px solid var(--accent-active)"
-            : "1px solid var(--border-hairline)",
+            : isDraggingDock
+              ? "1px solid var(--border-hairline-strong)"
+              : "1px solid oklch(1 0 0 / 0.08)",
           borderRadius: `${settings.cornerRadius}px`,
           boxShadow: isDraggingDock
             ? "0 20px 44px oklch(0.05 0.01 250 / 0.72), 0 0 0 1.5px var(--accent-active)"
-            : "0 14px 34px oklch(0.05 0.01 250 / 0.55), inset 0 1px 0 oklch(1 0 0 / 0.1)",
+            : "0 4px 18px oklch(0.04 0.01 250 / 0.18)",
         }}
-        className={`flex select-none items-center gap-2 backdrop-blur-2xl will-change-transform ${
-          isDraggingDock ? "cursor-grabbing" : isEditing ? "cursor-default" : "cursor-grab"
+        className={`flex select-none items-center gap-2 backdrop-blur-xl will-change-transform ${
+          isDraggingDock
+            ? "cursor-grabbing"
+            : isEditing
+              ? "cursor-default"
+              : "cursor-grab"
         } ${isVertical ? "w-[62px] flex-col py-2.5" : "h-[62px] flex-row px-2.5"}`}
       >
-        <button
-          type="button"
-          title="Command Launcher (Alt + Space)"
-          style={{
-            background: "var(--surface-pill)",
-            border: "1px solid var(--border-hairline)",
-          }}
-          className={`flex h-11 cursor-pointer items-center justify-center gap-2 rounded-[14px] text-xs font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-pill-hover)] hover:text-[var(--text-primary)] ${
-            isVertical ? "w-11 px-0" : "px-3"
-          }`}
-        >
-          <Search className="h-3.5 w-3.5 text-[var(--accent-active)]" />
-          {!isVertical && (
-            <span className="tabular-nums text-[11px] tracking-tight text-[var(--text-muted)]">
-              Alt+Space
-            </span>
-          )}
-        </button>
-
-        <div
-          className={
-            isVertical
-              ? "h-px w-6 bg-[var(--divider-hairline)]"
-              : "h-6 w-px bg-[var(--divider-hairline)]"
-          }
-        />
+        {!isEditing && (
+          <div
+            title="Drag to move dock location • Right-click for menu"
+            className={`flex shrink-0 cursor-grab items-center justify-center rounded-full text-white/30 transition-colors hover:bg-white/10 hover:text-white/75 active:cursor-grabbing ${
+              isVertical ? "h-4 w-7" : "h-7 w-4"
+            }`}
+          >
+            {isVertical ? (
+              <GripHorizontal className="h-3.5 w-3.5" />
+            ) : (
+              <GripVertical className="h-3.5 w-3.5" />
+            )}
+          </div>
+        )}
 
         <div
           data-dock-item="true"
@@ -393,53 +519,37 @@ export const DockContainer: React.FC = () => {
             return (
               <div
                 key={entry.id}
-                draggable={isEditing}
-                onDragStart={(e) => {
-                  if (!isEditing) return;
-                  setDragIndex(idx);
-                  e.dataTransfer.effectAllowed = "move";
-                }}
-                onDragOver={(e) => {
-                  if (!isEditing || dragIndex === null) return;
-                  e.preventDefault();
-                  e.dataTransfer.dropEffect = "move";
-                  if (dropTargetIndex !== idx) setDropTargetIndex(idx);
-                }}
-                onDragLeave={() => {
-                  if (dropTargetIndex === idx) setDropTargetIndex(null);
-                }}
-                onDrop={(e) => {
-                  if (!isEditing || dragIndex === null) return;
-                  e.preventDefault();
-                  reorderEntries(dragIndex, idx);
-                  setDragIndex(null);
-                  setDropTargetIndex(null);
-                }}
-                onDragEnd={() => {
-                  setDragIndex(null);
-                  setDropTargetIndex(null);
-                }}
+                data-entry-slot={idx}
                 className={`relative rounded-[14px] transition-transform ${
-                  isEditing ? "cursor-grab active:cursor-grabbing" : ""
-                } ${isBeingDragged ? "scale-95 opacity-45" : ""} ${
-                  isDropTarget ? "ring-2 ring-[var(--accent-active)]" : ""
-                }`}
+                  isBeingDragged ? "scale-95 opacity-45" : ""
+                } ${isDropTarget ? "ring-2 ring-[var(--accent-active)]" : ""}`}
               >
-                {entry.kind === "app" ? (
-                  <DockAppIcon app={entry} />
-                ) : (
-                  <FolderPill folder={entry} />
-                )}
+                <div
+                  onPointerDown={(e) => handleEntryPointerDown(e, idx)}
+                  className={
+                    isEditing
+                      ? "cursor-grab active:cursor-grabbing [&_*]:pointer-events-none"
+                      : ""
+                  }
+                >
+                  {entry.kind === "app" ? (
+                    <DockAppIcon app={entry} />
+                  ) : (
+                    <FolderPill folder={entry} />
+                  )}
+                </div>
 
                 {isEditing && (
                   <button
                     type="button"
+                    data-remove-entry="true"
                     title={`Remove ${entry.name}`}
-                    onClick={(e) => {
+                    onPointerDown={(e) => {
+                      e.preventDefault();
                       e.stopPropagation();
                       removeEntry(entry.id);
                     }}
-                    className="absolute -right-1.5 -top-1.5 z-20 flex h-4 w-4 cursor-pointer items-center justify-center rounded-full border border-white/25 bg-[oklch(0.45_0.18_25)] text-white shadow-md transition-transform hover:scale-110"
+                    className="absolute -right-1.5 -top-1.5 z-30 flex h-4 w-4 cursor-pointer items-center justify-center rounded-full border border-white/25 bg-[oklch(0.45_0.18_25)] text-white shadow-md transition-transform hover:scale-110"
                   >
                     <X className="h-2.5 w-2.5" />
                   </button>

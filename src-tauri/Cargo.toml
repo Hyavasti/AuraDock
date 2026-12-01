@@ -1,6 +1,6 @@
 [package]
 name = "aura-dock"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 
 [lib]
@@ -18,9 +18,13 @@ rusqlite = { version = "0.32", features = ["bundled"] }
 window-vibrancy = "0.5"
 png = "0.17"
 base64 = "0.22"
+chrono = { version = "0.4", features = ["serde"] }
+tokio = { version = "1", features = ["time", "sync", "macros", "rt-multi-thread"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.58", features = [
+    # Existing Phase 1 Features
     "Win32_Foundation",
     "Win32_UI_WindowsAndMessaging",
     "Win32_UI_Input_KeyboardAndMouse",
@@ -28,4 +32,33 @@ windows = { version = "0.58", features = [
     "Win32_Graphics_Gdi",
     "Win32_Graphics_Dwm",
     "Win32_System_Threading",
+
+   # WinRT Media, Radios & Bluetooth
+    "Foundation",
+    "Foundation_Collections",
+    "Media_Control",
+    "Media_Audio",
+    "Storage_Streams",
+    "Devices_Radios",
+    "Devices_Bluetooth",
+    "Devices_Bluetooth_Rfcomm",
+    "Devices_Enumeration",
+    "Networking_Connectivity",
+    "UI_Notifications",
+    "UI_Notifications_Management",
+    "ApplicationModel",
+
+    # Win32 Wi-Fi, Bluetooth, Audio, Power, Storage & Tray Enumeration
+    "Win32_NetworkManagement_WiFi",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Devices_Bluetooth",
+    "Win32_System_Com",
+    "Win32_System_Power",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Memory",
+    "Win32_Storage_FileSystem",
+    "Win32_UI_Controls",
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
 ] }

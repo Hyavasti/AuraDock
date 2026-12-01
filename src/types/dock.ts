@@ -43,11 +43,21 @@ export interface DockFolderItem {
 
 export type DockEntry = DockAppItem | DockFolderItem;
 
+export interface TopIslandPositions {
+  services: number; // 2..98 percentage across top bar
+  media: number; // 2..98 percentage across top bar
+  controls: number; // 2..98 percentage across top bar
+}
+
 export interface DockSettings {
   position: DockPosition;
   edgeOffset: number; // 4px to 48px away from the docked screen edge
   axisOffset: number; // -120px to +120px minor adjustment along the docked edge
   dockScale: number; // 75% to 135% overall dock size multiplier
+  headerScale: number; // 75% to 135% top controls island size multiplier
+  servicesScale: number; // 75% to 135% currency & usage rate island size multiplier
+  mediaIslandScale: number; // 75% to 135% top-center Now Playing island size multiplier
+  islandPositions: TopIslandPositions;
   cornerRadius: number;
   reserveAppBar: boolean;
   autoHide: boolean;
