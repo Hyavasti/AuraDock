@@ -1,7 +1,9 @@
+pub mod ai_router;
 pub mod calendar;
 pub mod currency;
 pub mod gmail;
 pub mod hardware;
+pub mod indexer;
 pub mod markets;
 pub mod media;
 pub mod notifications;

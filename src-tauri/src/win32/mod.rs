@@ -1,9 +1,11 @@
 pub mod appbar;
 pub mod desktop;
 pub mod hang_guard;
+pub mod hotkey;
 pub mod icons;
 pub mod launcher;
 pub mod power;
 pub mod taskbar;
 pub mod vibrancy;
+pub mod wallpaper;
 pub mod watchdog;

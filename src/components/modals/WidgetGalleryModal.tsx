@@ -12,6 +12,7 @@ import {
   Disc3,
   HardDrive,
   LayoutGrid,
+  Palette,
   Plus,
   Power,
   Search,
@@ -31,6 +32,7 @@ import {
 } from "../../types/widgets";
 import { useWidgetStore } from "../../store/useWidgetStore";
 import { useTelemetryStore } from "../../store/useTelemetryStore";
+import { AppearanceSettingsTab } from "./AppearanceSettingsTab";
 import {
   FacebookIcon,
   GmailIcon,
@@ -96,7 +98,7 @@ export const WidgetGalleryModal: React.FC<WidgetGalleryModalProps> = ({
   const notifications = useTelemetryStore((s) => s.notifications);
 
   const [selectedCategory, setSelectedCategory] = useState<
-    "All" | WidgetCategory
+    "All" | "Settings" | WidgetCategory
   >("All");
   const [searchQuery, setSearchQuery] = useState("");
   const [previewSizes, setPreviewSizes] = useState<
@@ -109,6 +111,7 @@ export const WidgetGalleryModal: React.FC<WidgetGalleryModalProps> = ({
   );
 
   const filteredCatalog = useMemo(() => {
+    if (selectedCategory === "Settings") return [];
     const q = searchQuery.trim().toLowerCase();
     return WIDGET_CATALOG.filter((item) => {
       const matchesCat =
@@ -241,18 +244,18 @@ export const WidgetGalleryModal: React.FC<WidgetGalleryModalProps> = ({
             transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
             onMouseDown={(e) => e.stopPropagation()}
             style={{
-              background: "oklch(0.16 0.015 250 / 0.24)",
+              background: "oklch(0.14 0.015 250 / 0.45)",
               border: standaloneWindow
-                ? "1px solid oklch(1 0 0 / 0.16)"
+                ? "1px solid oklch(1 0 0 / 0.18)"
                 : "1px solid var(--border-hairline-strong)",
               boxShadow: standaloneWindow
                 ? "none"
-                : "0 24px 64px oklch(0.04 0.01 250 / 0.52)",
+                : "0 24px 64px oklch(0.04 0.01 250 / 0.58)",
             }}
             className={
               standaloneWindow
-                ? "flex h-full w-full flex-col overflow-hidden backdrop-blur-2xl [text-shadow:0_1px_2px_oklch(0.05_0.01_250_/_0.85)]"
-                : "flex h-[500px] max-h-[88vh] w-[780px] max-w-[94vw] flex-col overflow-hidden rounded-[22px] backdrop-blur-2xl [text-shadow:0_1px_2px_oklch(0.05_0.01_250_/_0.85)]"
+                ? "flex h-full w-full flex-col overflow-hidden backdrop-blur-2xl [text-shadow:0_1px_3px_oklch(0.03_0.01_250_/_0.95),0_0_8px_oklch(0.03_0.01_250_/_0.75)]"
+                : "flex h-[500px] max-h-[88vh] w-[780px] max-w-[94vw] flex-col overflow-hidden rounded-[22px] backdrop-blur-2xl [text-shadow:0_1px_3px_oklch(0.03_0.01_250_/_0.95),0_0_8px_oklch(0.03_0.01_250_/_0.75)]"
             }
           >
             {/* Header */}
@@ -303,7 +306,10 @@ export const WidgetGalleryModal: React.FC<WidgetGalleryModalProps> = ({
             {/* Body: Category Sidebar + Preview Grid */}
             <div className="flex min-h-0 flex-1">
               {/* Category Sidebar */}
-              <aside className="flex w-40 shrink-0 flex-col gap-1 overflow-y-auto border-r border-[var(--divider-hairline)] p-3">
+              <aside
+                style={{ background: "oklch(0.14 0.015 250 / 0.36)" }}
+                className="flex w-40 shrink-0 flex-col gap-1 overflow-y-auto border-r border-[var(--divider-hairline)] p-3"
+              >
                 {WIDGET_CATEGORIES.map((cat) => {
                   const active = selectedCategory === cat;
                   return (
@@ -314,26 +320,51 @@ export const WidgetGalleryModal: React.FC<WidgetGalleryModalProps> = ({
                       style={
                         active
                           ? {
-                              background: "var(--surface-pill-hover)",
-                              borderColor: "var(--border-hairline)",
+                              background: "oklch(0.24 0.02 250 / 0.72)",
+                              borderColor: "oklch(1 0 0 / 0.2)",
                             }
                           : undefined
                       }
                       className={`flex cursor-pointer items-center justify-between rounded-[10px] border border-transparent px-2.5 py-1.5 text-left text-[11px] font-medium transition-colors ${
                         active
-                          ? "text-[var(--text-primary)]"
-                          : "text-[var(--text-secondary)] hover:bg-[var(--surface-pill)] hover:text-[var(--text-primary)]"
+                          ? "text-white"
+                          : "text-white/85 hover:bg-white/12 hover:text-white"
                       }`}
                     >
                       <span>{cat}</span>
                     </button>
                   );
                 })}
+
+                <div className="my-1 h-px w-full bg-white/12" />
+
+                <button
+                  type="button"
+                  onClick={() => setSelectedCategory("Settings")}
+                  style={
+                    selectedCategory === "Settings"
+                      ? {
+                          background: "oklch(0.24 0.02 250 / 0.72)",
+                          borderColor: "oklch(1 0 0 / 0.2)",
+                        }
+                      : undefined
+                  }
+                  className={`flex cursor-pointer items-center gap-2 rounded-[10px] border border-transparent px-2.5 py-1.5 text-left text-[11px] font-medium transition-colors ${
+                    selectedCategory === "Settings"
+                      ? "text-white"
+                      : "text-white/85 hover:bg-white/12 hover:text-white"
+                  }`}
+                >
+                  <Palette className="h-3.5 w-3.5 text-[var(--accent-active)]" />
+                  <span>Appearance</span>
+                </button>
               </aside>
 
-              {/* Widget Cards */}
+              {/* Widget Cards or Appearance Settings */}
               <div className="flex-1 overflow-y-auto p-4">
-                {filteredCatalog.length === 0 ? (
+                {selectedCategory === "Settings" ? (
+                  <AppearanceSettingsTab />
+                ) : filteredCatalog.length === 0 ? (
                   <div className="flex h-full items-center justify-center text-xs text-[var(--text-muted)]">
                     No widgets match "{searchQuery}".
                   </div>
@@ -356,10 +387,10 @@ export const WidgetGalleryModal: React.FC<WidgetGalleryModalProps> = ({
                           key={entry.id}
                           style={{
                             border: isEnabled
-                              ? "1px solid oklch(0.78 0.12 230 / 0.35)"
-                              : "1px solid var(--border-hairline)",
+                              ? "1px solid oklch(0.78 0.12 230 / 0.45)"
+                              : "1px solid oklch(1 0 0 / 0.15)",
                           }}
-                          className="flex flex-col justify-between rounded-[16px] bg-[oklch(0.20_0.015_250_/_0.35)] p-3 transition-all duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] hover:-translate-y-0.5 hover:scale-[1.02] hover:border-[oklch(0.78_0.12_230_/_0.7)] hover:bg-[oklch(0.25_0.02_250_/_0.75)] hover:shadow-[0_12px_28px_oklch(0.04_0.01_250_/_0.55)]"
+                          className="flex flex-col justify-between rounded-[16px] bg-[oklch(0.16_0.015_250_/_0.54)] p-3 transition-all duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] hover:-translate-y-0.5 hover:scale-[1.02] hover:border-[oklch(0.78_0.12_230_/_0.75)] hover:bg-[oklch(0.22_0.02_250_/_0.82)] hover:shadow-[0_12px_28px_oklch(0.04_0.01_250_/_0.6)]"
                         >
                           {/* Card Header */}
                           <div>
@@ -378,7 +409,7 @@ export const WidgetGalleryModal: React.FC<WidgetGalleryModalProps> = ({
                                   <div className="truncate text-[12px] font-semibold text-[var(--text-primary)]">
                                     {entry.name}
                                   </div>
-                                  <div className="truncate text-[10px] text-[var(--text-muted)]">
+                                  <div className="truncate text-[10px] text-white/80">
                                     {TARGET_LABEL[config?.target ?? entry.defaultTarget]}
                                   </div>
                                 </div>
@@ -416,7 +447,7 @@ export const WidgetGalleryModal: React.FC<WidgetGalleryModalProps> = ({
                               </button>
                             </div>
 
-                            <p className="mt-2 line-clamp-2 text-[10.5px] leading-relaxed text-[var(--text-secondary)]">
+                            <p className="mt-2 line-clamp-2 text-[10.5px] leading-relaxed text-white/90">
                               {entry.description}
                             </p>
                           </div>
@@ -425,15 +456,15 @@ export const WidgetGalleryModal: React.FC<WidgetGalleryModalProps> = ({
                           <div className="mt-2.5 border-t border-[var(--divider-hairline)] pt-2">
                             <div className="flex items-center justify-between gap-2">
                               <div className="min-w-0">
-                                <div className="truncate text-[11px] font-semibold tabular-nums text-[var(--text-primary)]">
+                                <div className="truncate text-[11px] font-semibold tabular-nums text-white">
                                   {preview.headline}
                                 </div>
-                                <div className="truncate text-[10px] text-[var(--text-muted)]">
+                                <div className="truncate text-[10px] text-white/80">
                                   {preview.subline}
                                 </div>
                               </div>
                               {preview.badge && (
-                                <span className="shrink-0 rounded-full border border-[var(--border-hairline)] px-1.5 py-0.5 text-[9px] font-medium tabular-nums text-[var(--text-secondary)]">
+                                <span className="shrink-0 rounded-full border border-white/20 px-1.5 py-0.5 text-[9px] font-medium tabular-nums text-white/90">
                                   {preview.badge}
                                 </span>
                               )}

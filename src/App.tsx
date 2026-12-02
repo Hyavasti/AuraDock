@@ -6,10 +6,14 @@ import { useDockStore } from "./store/useDockStore";
 import { useWidgetStore } from "./store/useWidgetStore";
 import { useTelemetryStore } from "./store/useTelemetryStore";
 import { DockContainer } from "./components/dock/DockContainer";
+import { MinimalStartMenu } from "./components/dock/MinimalStartMenu";
 import { AddAppModal } from "./components/modals/AddAppModal";
 import { DockSettingsPanel } from "./components/modals/DockSettingsPanel";
 import { WidgetGalleryModal } from "./components/modals/WidgetGalleryModal";
 import { HeaderBar } from "./components/header/HeaderBar";
+import { CommandBarWindow } from "./components/command/CommandBarWindow";
+import { AiUpdatesModal } from "./components/modals/AiUpdatesModal";
+import { LiveWallpaperWindow } from "./components/wallpaper/LiveWallpaperWindow";
 
 function getWindowLabel(): string {
   try {
@@ -26,6 +30,7 @@ export const App: React.FC = () => {
     return (
       <main className="relative h-screen w-screen overflow-hidden bg-transparent">
         <HeaderBar />
+        <AiUpdatesModal />
       </main>
     );
   }
@@ -34,10 +39,19 @@ export const App: React.FC = () => {
     return <GalleryAppView />;
   }
 
+  if (windowLabel === "command") {
+    return <CommandBarWindow />;
+  }
+
+  if (windowLabel === "wallpaper") {
+    return <LiveWallpaperWindow />;
+  }
+
   return <DockAppView />;
 };
 
 const GalleryAppView: React.FC = () => {
+  const hydrateDock = useDockStore((s) => s.hydrate);
   const hydrateWidgets = useWidgetStore((s) => s.hydrateWidgets);
   const refreshFastTelemetry = useTelemetryStore((s) => s.refreshFastTelemetry);
   const refreshSlowTelemetry = useTelemetryStore((s) => s.refreshSlowTelemetry);
@@ -45,12 +59,14 @@ const GalleryAppView: React.FC = () => {
   const refreshWeather = useTelemetryStore((s) => s.refreshWeather);
 
   useEffect(() => {
+    void hydrateDock();
     void hydrateWidgets();
     void refreshFastTelemetry();
     void refreshSlowTelemetry();
     void refreshFxRates();
     void refreshWeather();
   }, [
+    hydrateDock,
     hydrateWidgets,
     refreshFastTelemetry,
     refreshSlowTelemetry,
@@ -82,6 +98,20 @@ const DockAppView: React.FC = () => {
     void hydrate();
     void hydrateWidgets();
     void invoke("mark_dock_ready").catch(() => {});
+
+    void invoke<string | null>("load_kv_state", { key: "auradock_live_wallpaper_v1" })
+      .then((raw) => {
+        if (raw) {
+          const parsed = JSON.parse(raw) as { active?: boolean; source?: string };
+          if (parsed.active && parsed.source) {
+            void invoke("set_live_wallpaper", {
+              active: true,
+              source: parsed.source,
+            }).catch(() => {});
+          }
+        }
+      })
+      .catch(() => {});
 
     const hbTimer = window.setInterval(() => {
       void invoke("heartbeat_ping").catch(() => {});
@@ -124,6 +154,7 @@ const DockAppView: React.FC = () => {
     <main className="relative h-screen w-screen overflow-hidden bg-transparent">
       <DockContainer />
       <AddAppModal />
+      <AiUpdatesModal />
       <WidgetGalleryModal
         open={activeModal === "widgets"}
         onClose={() => setActiveModal(null)}
@@ -137,9 +168,23 @@ const DockAppView: React.FC = () => {
             border: "1px solid var(--border-hairline-strong)",
             [baseEdge]: `${pillOffsetPx}px`,
           }}
-          className={`fixed z-50 w-72 rounded-[18px] p-3.5 shadow-2xl backdrop-blur-xl transition-[bottom,top,left,right] duration-200 ease-out ${alignClass}`}
+          className={`fixed z-50 max-h-[82vh] w-[340px] max-w-[92vw] overflow-y-auto rounded-[18px] p-3.5 shadow-2xl backdrop-blur-xl transition-[bottom,top,left,right] duration-200 ease-out ${alignClass}`}
         >
           <DockSettingsPanel onClose={() => setActiveModal(null)} />
+        </div>
+      )}
+
+      {activeModal === "start-menu" && (
+        <div
+          onMouseDown={(e) => e.stopPropagation()}
+          style={{
+            background: "oklch(0.16 0.015 250 / 0.36)",
+            border: "1px solid oklch(1 0 0 / 0.16)",
+            [baseEdge]: `${pillOffsetPx}px`,
+          }}
+          className={`fixed z-50 rounded-[22px] p-3.5 shadow-2xl backdrop-blur-2xl transition-[bottom,top,left,right] duration-200 ease-out ${alignClass}`}
+        >
+          <MinimalStartMenu onClose={() => setActiveModal(null)} />
         </div>
       )}
     </main>

@@ -29,7 +29,7 @@ interface DockAppIconProps {
   size?: "dock" | "folder";
 }
 
-export const DockAppIcon: React.FC<DockAppIconProps> = ({ app, size = "dock" }) => {
+export const DockAppIcon: React.FC<DockAppIconProps> = ({ app, size: _size = "dock" }) => {
   const launchApp = useDockStore((s) => s.launchApp);
   const isEditing = useDockStore((s) => s.isEditing);
   const draggedAppId = useDockStore((s) => s.draggedAppId);
@@ -38,10 +38,10 @@ export const DockAppIcon: React.FC<DockAppIconProps> = ({ app, size = "dock" }) 
   const setHoveredTarget = useDockStore((s) => s.setHoveredTarget);
   const groupAppsIntoFolder = useDockStore((s) => s.groupAppsIntoFolder);
 
-  const [vacuumLaunching, setVacuumLaunching] = useState(false);
+  const [vacuumMode, setVacuumMode] = useState<"idle" | "open" | "minimize">("idle");
 
   const IconComponent = ICON_MAP[app.iconKey] ?? Folder;
-  const canGroupDrag = size === "dock" && !isEditing;
+  const canGroupDrag = false;
 
   const isDropTarget =
     canGroupDrag &&
@@ -87,33 +87,42 @@ export const DockAppIcon: React.FC<DockAppIconProps> = ({ app, size = "dock" }) 
     setHoveredTarget(null);
   };
 
-  const handleLaunchClick = () => {
+  const handleLaunchClick = async () => {
+    const outcome = await launchApp(app);
     if (!isEditing) {
-      setVacuumLaunching(true);
-      window.setTimeout(() => setVacuumLaunching(false), 480);
+      setVacuumMode(outcome === "minimized" ? "minimize" : "open");
+      window.setTimeout(() => setVacuumMode("idle"), 480);
     }
-    void launchApp(app);
   };
+
+  const isAnimating = vacuumMode !== "idle";
 
   return (
     <motion.button
       type="button"
       title={app.name}
-      onClick={handleLaunchClick}
+      onClick={() => void handleLaunchClick()}
       animate={
-        vacuumLaunching
+        vacuumMode === "open"
           ? {
               scaleX: [1, 1.18, 0.46, 1.08, 1],
               scaleY: [1, 0.84, 1.38, 0.92, 1],
               y: [0, 3, -22, -4, 0],
               opacity: [1, 1, 0.68, 1, 1],
             }
-          : { scaleX: 1, scaleY: 1, y: 0, opacity: 1 }
+          : vacuumMode === "minimize"
+            ? {
+                scaleX: [1, 0.52, 1.16, 1],
+                scaleY: [1, 1.34, 0.84, 1],
+                y: [0, -14, 6, 0],
+                opacity: [1, 0.65, 0.95, 1],
+              }
+            : { scaleX: 1, scaleY: 1, y: 0, opacity: 1 }
       }
-      whileHover={isEditing || vacuumLaunching ? undefined : { y: -3, scale: 1.06 }}
+      whileHover={isEditing || isAnimating ? undefined : { y: -3, scale: 1.06 }}
       whileTap={isEditing ? undefined : { scale: 0.94 }}
       transition={
-        vacuumLaunching
+        isAnimating
           ? { duration: 0.46, ease: [0.22, 1, 0.36, 1] }
           : { duration: 0.18, ease: [0.22, 1, 0.36, 1] }
       }

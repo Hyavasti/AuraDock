@@ -1,6 +1,8 @@
 $env:PATH += ";$env:USERPROFILE\.cargo\bin"
 npm run tauri dev
 
+Stop-Process -Name "aura-dock","node" -Force -ErrorAction SilentlyContinue
+
 
 Push to github (first-time setup)
 - git init
@@ -17,31 +19,36 @@ Push future updates to GitHub (use for every update from now on)
 - git push
 
 ================================================================================
-AURADOCK — CURRENT STATUS & AI CONTEXT REFRESH PROMPT
+AURADOCK — CURRENT STATUS & AI CONTEXT REFRESH PROMPT (PHASE 1–3 COMPLETE)
 (Copy and paste everything below into a new conversation to refresh context)
 ================================================================================
 
-We are building AuraDock (s:\AuraDock), a macOS-inspired floating dock and top Dynamic Island suite for Windows 11 built with Tauri 2 (Rust backend) + React 19 + TypeScript + Tailwind CSS + Zustand + Framer Motion + SQLite.
+We are building AuraDock (s:\AuraDock), a macOS-inspired floating dock and top Dynamic Island suite for Windows 11 built with Tauri 2 (Rust backend) + React 19 + TypeScript + Tailwind CSS v4 + Zustand + Framer Motion + SQLite.
 
-ARCHITECTURE RULES:
-- Single Responsibility Per File: Every distinct widget (pill + popover), Rust OS capability, state store, custom hook, and external service/parser MUST live in its own dedicated, self-contained file inside src/ and src-tauri/src/.
-- No Monoliths: Never dump multiple widgets, unrelated helper functions, or all Win32 API bindings into one giant file.
+STRICT ARCHITECTURE & DESIGN RULES:
+- Single Responsibility Per File: Every distinct widget (pill + popover), Rust OS/API capability, state store, custom hook, and external service/parser MUST live in its own dedicated, self-contained file inside src/ and src-tauri/src/. No monoliths.
+- No Stubs: Complete, runnable code with zero placeholder TODOs.
+- OKLCH Obsidian-Glass Design System (src/styles/tokens.css): Ban #000000, #ffffff, generic cyan defaults, and purple-to-blue gradients. Use transparent frosted glass (oklch(0.16 0.015 250 / 0.24) + backdrop-blur-2xl + crisp text-shadow), 1px hairline borders/dividers, and Geist / Plus Jakarta Sans paired with Geist Mono (tabular-nums) on dynamic counters/dates.
 
 CURRENT FILE DIRECTORY:
 s:\AuraDock\
 ├── package.json
 ├── vite.config.ts
+├── .gitignore
 ├── src\
-│   ├── App.tsx                                 # Window router ("header" -> HeaderBar, "dock" -> DockAppView)
+│   ├── App.tsx                                 # Window router ("header" -> HeaderBar, "gallery" -> standalone WidgetGalleryModal, "dock" -> DockAppView)
 │   ├── App.css
 │   ├── main.tsx
-│   ├── styles\tokens.css                       # Obsidian-glass design tokens
+│   ├── vite-env.d.ts
+│   ├── styles\tokens.css                       # OKLCH obsidian-glass design tokens & hairline borders
 │   ├── types\
 │   │   ├── dock.ts                             # DockEntry, DockSettings, TopIslandPositions
-│   │   └── telemetry.ts                        # Media, Weather, Volume, Notifications, Hardware, Storage, FX types
+│   │   ├── telemetry.ts                        # Media, Weather, Volume, Notifications, Hardware, Storage, FX, Calendar, Social, Markets, Gmail types
+│   │   └── widgets.ts                          # WidgetCatalogId, WidgetCategory, WidgetSize, WidgetCatalogEntry, ActiveWidgetConfig
 │   ├── store\
 │   │   ├── useDockStore.ts                     # Dock entries, settings, SQLite persist, cross-window sync, running app sync, desktop import
-│   │   └── useTelemetryStore.ts                # Fast/slow telemetry polling, Wi-Fi/BT, Volume, Weather, Notifications, FX
+│   │   ├── useTelemetryStore.ts                # Fast/slow telemetry polling, Wi-Fi/BT, Volume, Weather, Notifications, FX, Calendar, Social, Markets, Gmail
+│   │   └── useWidgetStore.ts                   # Widget Gallery placement, toggle, size, Edge-bookmark-style reorder, SQLite kv_state + cross-window sync
 │   └── components\
 │       ├── dock\
 │       │   ├── DockContainer.tsx               # Translucent bottom App Dock (hover-reveal auto-hide, edit mode, drag-to-anchor)
@@ -49,18 +56,25 @@ s:\AuraDock\
 │       │   ├── FolderPill.tsx                  # Dock folder tile
 │       │   └── FolderPopover.tsx               # Folder contents popover
 │       ├── header\
-│       │   └── HeaderBar.tsx                   # Top hover-reveal 3-island bar (Music, Services, Controls) with non-overlapping 60fps drag
+│       │   └── HeaderBar.tsx                   # Top hover-reveal 3-island bar (Music, Services, Controls) with icon-free 60fps drag-to-move & collision clamping
 │       ├── menus\
-│       │   └── DockContextMenu.tsx             # Right-click dock context menu
+│       │   └── DockContextMenu.tsx             # Right-click dock context menu (includes Widgets... gallery launcher)
 │       ├── modals\
 │       │   ├── AddAppModal.tsx                 # Pin app modal (.exe/.lnk browse, duplicate guard, quick presets)
-│       │   └── DockSettingsPanel.tsx           # 12-anchor dock placement, independent island/dock sizes, positions, desktop cleanup
+│       │   ├── DockSettingsPanel.tsx           # 12-anchor dock placement, independent island/dock sizes, positions, desktop cleanup, Widgets...
+│       │   └── WidgetGalleryModal.tsx          # Transparent standalone/modal Widget Gallery with categories, search, hover pop-out cards, size & reorder controls
 │       └── widgets\
-│           ├── WidgetPopoverShell.tsx          # Viewport-clamped downward/edge-aware popover shell
-│           ├── WidgetStrip.tsx                 # Reorderable widget strip
+│           ├── BrandIcons.tsx                  # Crisp SVG brand icons (TikTok, Facebook, Instagram, YouTube, Twitch, Gmail)
+│           ├── WidgetPopoverShell.tsx          # Transparent frosted-glass viewport-clamped popover shell with high-contrast text shadow
+│           ├── WidgetStrip.tsx                 # Dynamic widget renderer, minimal island overflow group (+N), and Edit Mode drag-to-reorder
 │           ├── MediaWidget.tsx                 # Top-center Now Playing / Spotify Dynamic Island + playback popover
 │           ├── WeatherWidget.tsx               # Live weather pill + city search/selection popover
 │           ├── CurrencyWidget.tsx              # Live FX rates converter
+│           ├── CalendarWidget.tsx              # Date + active count pill, styled hover preview card, split-pane month calendar, 5 categories (Meeting/Payment/Payout/Renewal/Deadline), 12:00AM-11:59PM default, Done/In-Progress/Move-to-Date actions, ICS URL sync & .ics file import
+│           ├── GmailWidget.tsx                 # Multi-account isolated Gmail sessions with per-account unread bubbles + optional OAuth2 PKCE Unread/All/Starred inbox
+│           ├── SocialPlatformWidget.tsx        # Dedicated per-platform social widgets (TikTok, Facebook, Instagram, YouTube, Twitch) with brand SVG icons, multi-account isolated WebView2 sessions, 1-click switch & full-page maximized login
+│           ├── SocialWidget.tsx                # Creator social follower/delta telemetry widget
+│           ├── MarketsWidget.tsx               # Live Crypto (BTC/ETH/SOL) & Stocks ticker pill + watchlist editor popover
 │           ├── ScreenTimeWidget.tsx            # Daily foreground app usage tracker
 │           ├── StorageWidget.tsx               # Drive storage telemetry
 │           ├── SysTrayWidget.tsx               # Windows system tray icon enumeration & click forwarding
@@ -74,7 +88,7 @@ s:\AuraDock\
     ├── capabilities\default.json
     └── src\
         ├── main.rs                             # Entry point + --watchdog taskbar recovery mode
-        ├── lib.rs                              # Tauri commands, dual-window monitor-edge hit-testing & hover-reveal guard
+        ├── lib.rs                              # Tauri commands, standalone gallery & isolated multi-account login windows, dual-window monitor-edge hit-testing & hover-reveal guard
         ├── db\
         │   ├── mod.rs
         │   └── store.rs                        # SQLite WAL persistence (kv_state, screen_time_daily)
@@ -85,6 +99,10 @@ s:\AuraDock\
         │   ├── volume.rs                       # Win32 IAudioEndpointVolume master render volume & mute
         │   ├── weather.rs                      # Open-Meteo live weather + geocoding city search + SQLite cache
         │   ├── currency.rs                     # Live FX rates + SQLite cache
+        │   ├── calendar.rs                     # WinRT Appointments + SQLite local events (status, move-to-date) + ICS feed sync & .ics file import
+        │   ├── gmail.rs                        # Loopback OAuth2 PKCE + Gmail REST API Unread/All/Starred + SQLite cache
+        │   ├── social.rs                       # Creator follower/subscriber counter & SQLite cache
+        │   ├── markets.rs                      # Live Crypto & Stocks public market feed + SQLite cache
         │   ├── screentime.rs                   # Background foreground window tracker
         │   ├── storage.rs                      # Disk space telemetry
         │   ├── systray.rs                      # Windows TrayNotify icon reader & click forwarder
@@ -93,6 +111,7 @@ s:\AuraDock\
             ├── mod.rs
             ├── appbar.rs                       # Optional Windows AppBar space reservation
             ├── desktop.rs                      # Desktop shortcut/app scanner for importing apps to dock
+            ├── hang_guard.rs                   # 5s heartbeat hang detector with native Win32 unresponsive prompt + Quit AuraDock fail-safe
             ├── icons.rs                        # Native .exe/.lnk icon extraction (ExtractIconExW, SHGetFileInfoW, where.exe, App Paths)
             ├── launcher.rs                     # ShellExecuteW launcher + EnumWindows restore/focus existing session + ToolHelp running process list
             ├── power.rs                        # Sleep (SetSuspendState), Restart, and Shut Down
@@ -100,122 +119,17 @@ s:\AuraDock\
             ├── vibrancy.rs                     # Skip-taskbar window setup
             └── watchdog.rs                     # Child watchdog process that restores Windows taskbar if AuraDock crashes
 
-IMPLEMENTED FEATURES & CURRENT BEHAVIOR:
-1. Dual-Window Translucent Layout:
-   - Top Bar ("header" window): 3 separate, minimal, translucent frosted-glass islands that retract out of sight when idle (100% click-through, leaving app close/min/max buttons free) and smoothly drop down when hovering the top screen edge:
-     * Music Island (center): Always-available Spotify/media Dynamic Island with album art, title/artist, play/pause, and clickable playback tab.
-     * Services Island (top-left): Selectable-city Weather, Currency converter, Screen Time usage, Storage, and SysTray.
-     * Controls Island (top-right): Wi-Fi (with password prompt), Bluetooth (WinRT AudioPlaybackConnection + Win32 service toggle), Do Not Disturb, Quick Controls, vertical Volume slider (%), Notifications Center, minimal Time, Settings/Menu, and Start/Power Menu (Sleep, Restart, Shut Down, Quit AuraDock).
-   - Bottom App Dock ("dock" window): Translucent floating dock with hover-reveal auto-hide (slides behind apps when idle, appears on bottom-edge hover), drag grip for 12 screen anchors, Edit Mode reordering/removal, app folders, vacuum launch animation, and duplicate-app prevention.
-2. Native Windows Integration:
-   - Clicking an already-running/minimized dock app restores and focuses its existing window (preserving VS Code projects, Edge tabs, etc.) instead of spawning a new session; live running-status dots poll Windows processes every 3s.
-   - Extracting original app icons supports .exe, .lnk, PATH (skipping .cmd/.bat blank icons), and Windows App Paths registry.
-   - Desktop cleanup imports desktop shortcuts into the dock and hides desktop icons; quitting or Ctrl+Shift+Q (plus watchdog) restores the Windows taskbar cleanly.
-3. Customization:
-   - All 4 islands (Bottom Dock, Music Island, Services Island, Controls Island) are independently resizable (75%-135%), and the 3 top islands are smoothly draggable at 60fps with non-overlapping collision clamping.
-
-BUILD & VERIFY COMMANDS:
-- Frontend: npm run build (runs tsc && vite build)
-- Backend: call "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat" && cargo check --manifest-path src-tauri\Cargo.toml
-- Dev Run: $env:PATH += ";$env:USERPROFILE\.cargo\bin"; npm run tauri dev
-
-================================================================================
-AURADOCK — CURRENT STATUS & AI CONTEXT REFRESH PROMPT
-(Copy and paste everything below into a new conversation to refresh context)
-================================================================================
-
-We are building AuraDock (s:\AuraDock), a macOS-inspired floating dock and top Dynamic Island suite for Windows 11 built with Tauri 2 (Rust backend) + React 19 + TypeScript + Tailwind CSS + Zustand + Framer Motion + SQLite.
-
-ARCHITECTURE RULES:
-- Single Responsibility Per File: Every distinct widget (pill + popover), Rust OS capability, state store, custom hook, and external service/parser MUST live in its own dedicated, self-contained file inside src/ and src-tauri/src/.
-- No Monoliths: Never dump multiple widgets, unrelated helper functions, or all Win32 API bindings into one giant file.
-
-CURRENT FILE DIRECTORY:
-s:\AuraDock\
-├── package.json
-├── vite.config.ts
-├── src\
-│   ├── App.tsx                                 # Window router ("header" -> HeaderBar, "dock" -> DockAppView)
-│   ├── App.css
-│   ├── main.tsx
-│   ├── styles\tokens.css                       # Obsidian-glass design tokens
-│   ├── types\
-│   │   ├── dock.ts                             # DockEntry, DockSettings, TopIslandPositions
-│   │   └── telemetry.ts                        # Media, Weather, Volume, Notifications, Hardware, Storage, FX types
-│   ├── store\
-│   │   ├── useDockStore.ts                     # Dock entries, settings, SQLite persist, cross-window sync, running app sync, desktop import
-│   │   └── useTelemetryStore.ts                # Fast/slow telemetry polling, Wi-Fi/BT, Volume, Weather, Notifications, FX
-│   └── components\
-│       ├── dock\
-│       │   ├── DockContainer.tsx               # Translucent bottom App Dock (hover-reveal auto-hide, edit mode, drag-to-anchor)
-│       │   ├── DockAppIcon.tsx                 # App tile with vacuum launch animation, drag-to-folder, live running dot
-│       │   ├── FolderPill.tsx                  # Dock folder tile
-│       │   └── FolderPopover.tsx               # Folder contents popover
-│       ├── header\
-│       │   └── HeaderBar.tsx                   # Top hover-reveal 3-island bar (Music, Services, Controls) with non-overlapping 60fps drag
-│       ├── menus\
-│       │   └── DockContextMenu.tsx             # Right-click dock context menu
-│       ├── modals\
-│       │   ├── AddAppModal.tsx                 # Pin app modal (.exe/.lnk browse, duplicate guard, quick presets)
-│       │   └── DockSettingsPanel.tsx           # 12-anchor dock placement, independent island/dock sizes, positions, desktop cleanup
-│       └── widgets\
-│           ├── WidgetPopoverShell.tsx          # Viewport-clamped downward/edge-aware popover shell
-│           ├── WidgetStrip.tsx                 # Reorderable widget strip
-│           ├── MediaWidget.tsx                 # Top-center Now Playing / Spotify Dynamic Island + playback popover
-│           ├── WeatherWidget.tsx               # Live weather pill + city search/selection popover
-│           ├── CurrencyWidget.tsx              # Live FX rates converter
-│           ├── ScreenTimeWidget.tsx            # Daily foreground app usage tracker
-│           ├── StorageWidget.tsx               # Drive storage telemetry
-│           ├── SysTrayWidget.tsx               # Windows system tray icon enumeration & click forwarding
-│           ├── QuickTogglesWidget.tsx          # Wi-Fi picker, Bluetooth device connector, DND, Mic mute, Keep Awake, Desktop Icons
-│           ├── VolumeWidget.tsx                # Master volume pill + vertical line slider (0-100%) + mute
-│           ├── NotificationsWidget.tsx         # Windows notification feed + Action Center launcher
-│           └── StartMenuWidget.tsx             # Power & Start menu (Sleep, Restart, Shut Down, Quit AuraDock)
-└── src-tauri\
-    ├── Cargo.toml
-    ├── tauri.conf.json                         # Dual transparent alwaysOnTop windows: "dock" & "header"
-    ├── capabilities\default.json
-    └── src\
-        ├── main.rs                             # Entry point + --watchdog taskbar recovery mode
-        ├── lib.rs                              # Tauri commands, dual-window monitor-edge hit-testing & hover-reveal guard
-        ├── db\
-        │   ├── mod.rs
-        │   └── store.rs                        # SQLite WAL persistence (kv_state, screen_time_daily)
-        ├── telemetry\
-        │   ├── mod.rs
-        │   ├── media.rs                        # Async WinRT GSMTC session selector (prioritizes active Spotify/playing media)
-        │   ├── hardware.rs                     # WinRT Radio/AudioPlaybackConnection + Win32 BT/WLAN/Mic/KeepAwake/DND/DesktopIcons
-        │   ├── volume.rs                       # Win32 IAudioEndpointVolume master render volume & mute
-        │   ├── weather.rs                      # Open-Meteo live weather + geocoding city search + SQLite cache
-        │   ├── currency.rs                     # Live FX rates + SQLite cache
-        │   ├── screentime.rs                   # Background foreground window tracker
-        │   ├── storage.rs                      # Disk space telemetry
-        │   ├── systray.rs                      # Windows TrayNotify icon reader & click forwarder
-        │   └── notifications.rs                # WinRT UserNotificationListener + Action Center launcher
-        └── win32\
-            ├── mod.rs
-            ├── appbar.rs                       # Optional Windows AppBar space reservation
-            ├── desktop.rs                      # Desktop shortcut/app scanner for importing apps to dock
-            ├── icons.rs                        # Native .exe/.lnk icon extraction (ExtractIconExW, SHGetFileInfoW, where.exe, App Paths)
-            ├── launcher.rs                     # ShellExecuteW launcher + EnumWindows restore/focus existing session + ToolHelp running process list
-            ├── power.rs                        # Sleep (SetSuspendState), Restart, and Shut Down
-            ├── taskbar.rs                      # Hides Windows taskbar using ABM_SETSTATE (ABS_AUTOHIDE) so maximized apps reach screen bottom
-            ├── vibrancy.rs                     # Skip-taskbar window setup
-            └── watchdog.rs                     # Child watchdog process that restores Windows taskbar if AuraDock crashes
-
-IMPLEMENTED FEATURES & CURRENT BEHAVIOR:
-1. Dual-Window Translucent Layout:
-   - Top Bar ("header" window): 3 separate, minimal, translucent frosted-glass islands that retract out of sight when idle (100% click-through, leaving app close/min/max buttons free) and smoothly drop down when hovering the top screen edge:
-     * Music Island (center): Always-available Spotify/media Dynamic Island with album art, title/artist, play/pause, and clickable playback tab.
-     * Services Island (top-left): Selectable-city Weather, Currency converter, Screen Time usage, Storage, and SysTray.
-     * Controls Island (top-right): Wi-Fi (with password prompt), Bluetooth (WinRT AudioPlaybackConnection + Win32 service toggle), Do Not Disturb, Quick Controls, vertical Volume slider (%), Notifications Center, minimal Time, Settings/Menu, and Start/Power Menu (Sleep, Restart, Shut Down, Quit AuraDock).
-   - Bottom App Dock ("dock" window): Translucent floating dock with hover-reveal auto-hide (slides behind apps when idle, appears on bottom-edge hover), drag grip for 12 screen anchors, Edit Mode reordering/removal, app folders, vacuum launch animation, and duplicate-app prevention.
-2. Native Windows Integration:
-   - Clicking an already-running/minimized dock app restores and focuses its existing window (preserving VS Code projects, Edge tabs, etc.) instead of spawning a new session; live running-status dots poll Windows processes every 3s.
-   - Extracting original app icons supports .exe, .lnk, PATH (skipping .cmd/.bat blank icons), and Windows App Paths registry.
-   - Desktop cleanup imports desktop shortcuts into the dock and hides desktop icons; quitting or Ctrl+Shift+Q (plus watchdog) restores the Windows taskbar cleanly.
-3. Customization:
-   - All 4 islands (Bottom Dock, Music Island, Services Island, Controls Island) are independently resizable (75%-135%), and the 3 top islands are smoothly draggable at 60fps with non-overlapping collision clamping.
+COMPLETED PHASES & FEATURES:
+1. Phase 1 — Dual-Window Translucent Dock & Dynamic Islands:
+   - Top Bar ("header" window): 3 minimal, transparent frosted-glass islands (Music center, Services top-left, Controls top-right) that retract when idle (100% click-through) and drop down on top-edge hover. All 3 islands drag smoothly at 60fps with collision clamping without visible grip icons.
+   - Bottom App Dock ("dock" window): Hover-reveal auto-hide, 12 screen anchors, Edit Mode reordering, folders, vacuum launch animation, duplicate-app prevention, running-process window restoration, live running dots, native icon extraction, desktop shortcut import, and taskbar auto-hide + watchdog recovery.
+2. Phase 2 — Native WinRT/Win32 Hardware & Telemetry Controls:
+   - Media (WinRT GSMTC), Wi-Fi, Bluetooth, DND, Mic Mute, Keep Awake, Desktop Icons toggle, vertical Volume slider (%), Windows Notifications, SysTray forwarding, Weather, Currency FX, Screen Time, Storage, and Start/Power Menu.
+3. Phase 3 — Widget Gallery, Productivity Integrations & Isolated Multi-Account Sessions:
+   - Transparent standalone Widget Gallery window (Widgets...) with categories, search, hover pop-out cards, multi-size previews, and Edge-bookmark-style reordering + minimal top-island overflow (+N).
+   - Unified Calendar: Current date + active count pill with colored category dots, styled frosted-glass hover preview card, split-pane month grid + agenda, 5 categories (Meeting, Payment, Payout, Renewal, Deadline), 12:00 AM–11:59 PM defaults, Mark as Done / In Progress / Move-to-Date actions, ICS feed URL sync & local .ics file import.
+   - Gmail & Social Platforms (TikTok, Facebook, Instagram, YouTube, Twitch): Authentic SVG brand icons, persistent SQLite multi-account management, and isolated per-account WebView2 session directories opening full-page maximized windows.
+   - Markets (Crypto & Stocks watchlist) + Hang Guard fail-safe (5s unresponsive detection popup).
 
 BUILD & VERIFY COMMANDS:
 - Frontend: npm run build (runs tsc && vite build)

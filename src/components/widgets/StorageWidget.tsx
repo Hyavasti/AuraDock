@@ -23,14 +23,8 @@ export const StorageWidget: React.FC<StorageWidgetProps> = ({ isVertical = false
             : 'Disk Storage'
         }
         onClick={() => setActivePopover('storage')}
-        style={{
-          background: anyLow
-            ? 'oklch(0.28 0.08 35 / 0.78)'
-            : 'oklch(0.21 0.014 250 / 0.72)',
-          borderColor: anyLow ? 'oklch(0.68 0.16 35 / 0.5)' : 'oklch(1 0 0 / 0.09)',
-        }}
-        className={`flex items-center justify-center rounded-xl border text-[11px] font-mono tabular-nums cursor-pointer hover:brightness-110 transition-all ${
-          isVertical ? 'w-11 h-9 flex-col gap-0.5 py-1' : 'gap-1.5 h-9 px-2.5'
+        className={`flex cursor-pointer items-center justify-center rounded-full font-mono text-[10.5px] font-medium tabular-nums transition-colors hover:bg-white/10 ${
+          isVertical ? 'h-11 w-11 flex-col gap-0.5' : 'h-7 gap-1.5 px-2'
         }`}
       >
         {anyLow ? (

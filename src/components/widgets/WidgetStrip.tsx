@@ -1,6 +1,5 @@
 import React, { useEffect, useState } from "react";
 import { LayoutGrid } from "lucide-react";
-import { useDockStore } from "../../store/useDockStore";
 import { useTelemetryStore } from "../../store/useTelemetryStore";
 import { useWidgetStore } from "../../store/useWidgetStore";
 import type { WidgetCatalogId, WidgetPlacementTarget } from "../../types/widgets";
@@ -33,7 +32,6 @@ export const WidgetStrip: React.FC<WidgetStripProps> = ({
   minimal = false,
   maxInline = 3,
 }) => {
-  const isEditing = useDockStore((s) => s.isEditing);
   const { widgets, hydrateWidgets, reorderActiveWidgets } = useWidgetStore();
   const {
     activePopover,
@@ -92,9 +90,17 @@ export const WidgetStrip: React.FC<WidgetStripProps> = ({
     .filter((w) => w.enabled && (!targetFilter || w.target === targetFilter))
     .sort((a, b) => a.order - b.order);
 
-  const shouldOverflow = minimal && visibleWidgets.length > maxInline;
-  const inlineWidgets = shouldOverflow ? visibleWidgets.slice(0, maxInline) : visibleWidgets;
-  const overflowWidgets = shouldOverflow ? visibleWidgets.slice(maxInline) : [];
+  const lockedSysTray =
+    minimal && targetFilter === "services"
+      ? visibleWidgets.find((w) => w.id === "systray") ?? null
+      : null;
+  const flowWidgets = lockedSysTray
+    ? visibleWidgets.filter((w) => w.id !== "systray")
+    : visibleWidgets;
+
+  const shouldOverflow = minimal && flowWidgets.length > maxInline;
+  const inlineWidgets = shouldOverflow ? flowWidgets.slice(0, maxInline) : flowWidgets;
+  const overflowWidgets = shouldOverflow ? flowWidgets.slice(maxInline) : [];
   const overflowIds = new Set(overflowWidgets.map((w) => w.id));
   const overflowOpen =
     activePopover === "services_overflow" ||
@@ -104,30 +110,58 @@ export const WidgetStrip: React.FC<WidgetStripProps> = ({
     e: React.PointerEvent<HTMLDivElement>,
     startId: WidgetCatalogId
   ) => {
-    if (!isEditing || e.button !== 0) return;
-    e.preventDefault();
-    e.stopPropagation();
+    if (e.button !== 0) return;
 
-    setDragId(startId);
-    setOverId(startId);
-    let currentTarget: WidgetCatalogId = startId;
+    const startX = e.clientX;
+    const startY = e.clientY;
+    let dragStarted = false;
+    let currentTarget: WidgetCatalogId | "overflow_end" = startId;
 
     const onPointerMove = (moveEvt: PointerEvent) => {
+      if (!dragStarted) {
+        if (Math.hypot(moveEvt.clientX - startX, moveEvt.clientY - startY) < 6) {
+          return;
+        }
+        dragStarted = true;
+        setDragId(startId);
+        setOverId(startId);
+      }
+
       const el = document.elementFromPoint(moveEvt.clientX, moveEvt.clientY);
       const slot = el?.closest("[data-widget-id]") as HTMLElement | null;
       const candidate = slot?.dataset.widgetId as WidgetCatalogId | undefined;
       if (candidate && candidate !== currentTarget) {
         currentTarget = candidate;
         setOverId(candidate);
+        return;
+      }
+      const overflowBtn = el?.closest("[data-widget-overflow]");
+      if (overflowBtn && overflowWidgets.length > 0) {
+        currentTarget = overflowWidgets[overflowWidgets.length - 1].id;
+        setOverId(null);
       }
     };
 
     const onPointerUp = () => {
       window.removeEventListener("pointermove", onPointerMove);
       window.removeEventListener("pointerup", onPointerUp);
-      if (currentTarget !== startId) {
-        void reorderActiveWidgets(startId, currentTarget);
+
+      if (dragStarted) {
+        const suppressClick = (clickEvt: MouseEvent) => {
+          clickEvt.preventDefault();
+          clickEvt.stopPropagation();
+        };
+        window.addEventListener("click", suppressClick, { capture: true, once: true });
+        window.setTimeout(
+          () => window.removeEventListener("click", suppressClick, { capture: true }),
+          80
+        );
+
+        if (currentTarget !== startId && currentTarget !== "overflow_end") {
+          void reorderActiveWidgets(startId, currentTarget);
+        }
       }
+
       setDragId(null);
       setOverId(null);
     };
@@ -176,6 +210,7 @@ export const WidgetStrip: React.FC<WidgetStripProps> = ({
   return (
     <div
       data-widget-strip="true"
+      data-no-island-drag="true"
       className={
         minimal
           ? "relative flex flex-row items-center gap-1"
@@ -190,10 +225,8 @@ export const WidgetStrip: React.FC<WidgetStripProps> = ({
           data-widget-id={w.id}
           onPointerDown={(e) => handleWidgetPointerDown(e, w.id)}
           className={`rounded-xl transition-transform ${
-            isEditing
-              ? "cursor-grab ring-1 ring-white/25 active:cursor-grabbing [&_*]:pointer-events-none"
-              : ""
-          } ${dragId === w.id ? "scale-95 opacity-50" : ""} ${
+            dragId === w.id ? "scale-95 opacity-50 cursor-grabbing" : ""
+          } ${
             overId === w.id && dragId !== null && dragId !== w.id
               ? "ring-2 ring-[var(--accent-active)]"
               : ""
@@ -204,7 +237,7 @@ export const WidgetStrip: React.FC<WidgetStripProps> = ({
       ))}
 
       {overflowWidgets.length > 0 && (
-        <div className="relative flex items-center">
+        <div className="relative flex items-center" data-widget-overflow="true">
           <button
             type="button"
             title={`${overflowWidgets.length} more widgets`}
@@ -232,17 +265,31 @@ export const WidgetStrip: React.FC<WidgetStripProps> = ({
               {overflowWidgets.map((w) => (
                 <div
                   key={w.id}
+                  data-widget-id={w.id}
+                  onPointerDown={(e) => handleWidgetPointerDown(e, w.id)}
                   style={{
                     background: "var(--surface-pill)",
                     border: "1px solid var(--border-hairline)",
                   }}
-                  className="rounded-full px-1 py-0.5"
+                  className={`cursor-grab rounded-full px-1 py-0.5 transition-transform active:cursor-grabbing ${
+                    dragId === w.id ? "scale-95 opacity-50" : ""
+                  } ${
+                    overId === w.id && dragId !== null && dragId !== w.id
+                      ? "ring-2 ring-[var(--accent-active)]"
+                      : ""
+                  }`}
                 >
                   {renderWidget(w.id)}
                 </div>
               ))}
             </div>
           </WidgetPopoverShell>
+        </div>
+      )}
+
+      {lockedSysTray && (
+        <div className="ml-0.5 flex items-center border-l border-white/10 pl-1">
+          <SysTrayWidget isVertical={isVertical} />
         </div>
       )}
     </div>

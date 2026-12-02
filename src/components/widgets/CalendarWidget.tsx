@@ -280,7 +280,7 @@ export const CalendarWidget: React.FC<CalendarWidgetProps> = ({ isVertical = fal
         )}
       </button>
 
-      {isPillHovered && !isOpen && !isVertical && hoverSections.length > 0 && (
+      {isPillHovered && activePopover === null && !isVertical && hoverSections.length > 0 && (
         <div
           style={{
             background: 'oklch(0.16 0.015 250 / 0.72)',

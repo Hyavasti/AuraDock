@@ -52,6 +52,20 @@ export const NotificationsWidget: React.FC = () => {
             {hardware.dndEnabled ? 'Do Not Disturb is active' : 'Recent Windows notifications'}
           </span>
           <div className="flex items-center gap-1">
+            {count > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  void Promise.all(
+                    notifications.items.map((n) => dismissNotification(n.id))
+                  );
+                }}
+                title="Clear all notifications"
+                className="cursor-pointer rounded-lg px-2 py-0.5 text-[10px] font-medium text-white/75 transition-colors hover:bg-white/12 hover:text-white"
+              >
+                Clear All
+              </button>
+            )}
             <button
               type="button"
               onClick={() => void refreshNotifications()}

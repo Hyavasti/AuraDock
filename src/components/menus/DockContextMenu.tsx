@@ -2,9 +2,7 @@ import React, { useEffect } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { AnimatePresence, motion } from "framer-motion";
 import {
-  Check,
   LayoutGrid,
-  Pencil,
   Plus,
   Power,
   SlidersHorizontal,
@@ -15,8 +13,6 @@ export const DockContextMenu: React.FC = () => {
   const contextMenu = useDockStore((s) => s.contextMenu);
   const position = useDockStore((s) => s.settings.position);
   const dockScale = useDockStore((s) => s.settings.dockScale ?? 100);
-  const isEditing = useDockStore((s) => s.isEditing);
-  const setIsEditing = useDockStore((s) => s.setIsEditing);
   const closeContextMenu = useDockStore((s) => s.closeContextMenu);
   const setActiveModal = useDockStore((s) => s.setActiveModal);
   const quitDock = useDockStore((s) => s.quitDock);
@@ -68,24 +64,6 @@ export const DockContextMenu: React.FC = () => {
           }}
           className="fixed z-50 w-44 overflow-hidden rounded-[14px] py-1 shadow-2xl backdrop-blur-xl"
         >
-          <button
-            type="button"
-            onClick={() => setIsEditing(!isEditing)}
-            className="flex w-full cursor-pointer items-center gap-2.5 px-3 py-1.5 text-left text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-pill-hover)]"
-          >
-            {isEditing ? (
-              <>
-                <Check className="h-3.5 w-3.5 text-[var(--accent-active)]" />
-                <span className="text-[var(--accent-active)]">Done Editing</span>
-              </>
-            ) : (
-              <>
-                <Pencil className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-                <span>Edit Dock</span>
-              </>
-            )}
-          </button>
-
           <button
             type="button"
             onClick={() => setActiveModal("add-app")}

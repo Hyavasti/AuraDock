@@ -77,7 +77,84 @@ fn save_kv_state(
 }
 
 #[tauri::command]
-fn launch_app_target(target: String, args: Vec<String>) -> Result<(), String> {
+async fn pick_wallpaper_file(kind: String) -> Result<Option<String>, String> {
+    #[cfg(windows)]
+    {
+        struct FileDialogGuard;
+        impl Drop for FileDialogGuard {
+            fn drop(&mut self) {
+                FILE_DIALOG_OPEN.store(false, Ordering::SeqCst);
+            }
+        }
+
+        FILE_DIALOG_OPEN.store(true, Ordering::SeqCst);
+        let _guard = FileDialogGuard;
+
+        let is_video = kind.eq_ignore_ascii_case("video");
+        let filter = if is_video {
+            "Video & Animated (*.mp4;*.webm;*.mov;*.gif)|*.mp4;*.webm;*.mov;*.gif|All files (*.*)|*.*"
+        } else {
+            "Images (*.png;*.jpg;*.jpeg;*.webp;*.bmp)|*.png;*.jpg;*.jpeg;*.webp;*.bmp|All files (*.*)|*.*"
+        };
+
+        let result = tauri::async_runtime::spawn_blocking(move || {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
+            let script = format!(
+                "Add-Type -AssemblyName System.Windows.Forms; $owner = New-Object System.Windows.Forms.Form; $owner.TopMost = $true; $f = New-Object System.Windows.Forms.OpenFileDialog; $f.Filter = '{filter}'; if ($f.ShowDialog($owner) -eq 'OK') {{ Write-Output $f.FileName }}; $owner.Dispose()"
+            );
+            let output = Command::new("powershell")
+                .args(["-NoProfile", "-STA", "-Command", &script])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+                .map_err(|e| e.to_string())?;
+            let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            if text.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(text))
+            }
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+        return result;
+    }
+    #[cfg(not(windows))]
+    Ok(None)
+}
+
+#[tauri::command]
+fn set_still_wallpaper(path: String) -> Result<(), String> {
+    win32::wallpaper::set_still_wallpaper(&path)
+}
+
+#[tauri::command]
+async fn set_live_wallpaper(app: AppHandle, active: bool, source: String) -> Result<(), String> {
+    win32::wallpaper::set_live_wallpaper(&app, active, source).await
+}
+
+#[tauri::command]
+fn open_file_location(target: String) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        return win32::launcher::open_file_location(&target);
+    }
+    #[cfg(not(windows))]
+    Ok(())
+}
+
+#[tauri::command]
+fn open_uninstall_settings() -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        return win32::launcher::open_uninstall_settings();
+    }
+    #[cfg(not(windows))]
+    Ok(())
+}
+
+#[tauri::command]
+fn launch_app_target(target: String, args: Vec<String>) -> Result<String, String> {
     #[cfg(windows)]
     {
         return win32::launcher::launch_target(&target, &args);
@@ -85,7 +162,7 @@ fn launch_app_target(target: String, args: Vec<String>) -> Result<(), String> {
     #[cfg(not(windows))]
     {
         let _ = (target, args);
-        Ok(())
+        Ok("launched".to_string())
     }
 }
 
@@ -629,8 +706,18 @@ async fn search_weather_cities(query: String) -> Vec<WeatherCityOption> {
 #[tauri::command]
 async fn open_widget_gallery_window(app: AppHandle) -> Result<(), String> {
     if let Some(win) = app.get_webview_window("gallery") {
+        let _ = win.unminimize();
         let _ = win.show();
         let _ = win.set_focus();
+        #[cfg(windows)]
+        if let Ok(raw) = win.hwnd() {
+            unsafe {
+                windows::Win32::UI::WindowsAndMessaging::SwitchToThisWindow(
+                    windows::Win32::Foundation::HWND(raw.0 as *mut _),
+                    true,
+                );
+            }
+        }
         return Ok(());
     }
 
@@ -649,6 +736,7 @@ async fn open_widget_gallery_window(app: AppHandle) -> Result<(), String> {
     .build()
     .map_err(|e| e.to_string())?;
 
+    apply_dock_backdrop(&win);
     let _ = win.set_focus();
     Ok(())
 }
@@ -707,15 +795,48 @@ async fn open_service_login_window(
         .join(format!("{}_{}", svc_part.to_lowercase(), acct_part.to_lowercase()));
     let _ = std::fs::create_dir_all(&session_dir);
 
-    let win = tauri::WebviewWindowBuilder::new(&app, label, tauri::WebviewUrl::External(parsed))
+    let is_gmail = service.eq_ignore_ascii_case("gmail");
+    let app_for_title = app.clone();
+    let acct_for_title = raw_key.clone();
+
+    let mut builder = tauri::WebviewWindowBuilder::new(&app, label, tauri::WebviewUrl::External(parsed))
         .title(title)
         .inner_size(1280.0, 820.0)
         .center()
         .resizable(true)
         .decorations(true)
-        .data_directory(session_dir)
-        .build()
-        .map_err(|e| e.to_string())?;
+        .data_directory(session_dir);
+
+    if is_gmail {
+        builder = builder.on_document_title_changed(move |_win, doc_title| {
+            let trimmed = doc_title.trim();
+            if !trimmed.contains("Gmail") && !trimmed.starts_with("Inbox") {
+                return;
+            }
+            let unread = if let Some(start) = trimmed.find('(') {
+                if let Some(end) = trimmed[start + 1..].find(')') {
+                    trimmed[start + 1..start + 1 + end]
+                        .replace(',', "")
+                        .trim()
+                        .parse::<u32>()
+                        .unwrap_or(0)
+                } else {
+                    0
+                }
+            } else {
+                0
+            };
+            let _ = app_for_title.emit(
+                "gmail-unread-updated",
+                serde_json::json!({
+                    "accountKey": acct_for_title,
+                    "unreadCount": unread,
+                }),
+            );
+        });
+    }
+
+    let win = builder.build().map_err(|e| e.to_string())?;
 
     let _ = win.maximize();
     let _ = win.set_focus();
@@ -737,6 +858,133 @@ fn sync_header_island_rects(rects: Vec<[f64; 4]>) {
     if let Ok(mut guard) = header_island_rects().lock() {
         *guard = rects;
     }
+}
+
+#[tauri::command]
+fn open_windows_start_menu() -> Result<(), String> {
+    win32::power::open_windows_start_menu()
+}
+
+#[tauri::command]
+fn toggle_command_bar(app: AppHandle) {
+    win32::hotkey::toggle_command_window(&app);
+}
+
+#[tauri::command]
+fn hide_command_bar(app: AppHandle) {
+    win32::hotkey::hide_command_window(&app);
+}
+
+#[tauri::command]
+fn search_indexed_apps(
+    db: State<'_, Arc<Database>>,
+    query: String,
+) -> Vec<telemetry::indexer::IndexedAppItem> {
+    #[cfg(windows)]
+    {
+        return telemetry::indexer::search_indexed_apps(&db, &query);
+    }
+    #[cfg(not(windows))]
+    Vec::new()
+}
+
+#[tauri::command]
+fn rebuild_app_index(
+    db: State<'_, Arc<Database>>,
+) -> Vec<telemetry::indexer::IndexedAppItem> {
+    #[cfg(windows)]
+    {
+        return telemetry::indexer::rebuild_app_index(&db);
+    }
+    #[cfg(not(windows))]
+    Vec::new()
+}
+
+#[tauri::command]
+fn search_local_files(query: String) -> Vec<telemetry::indexer::IndexedFileItem> {
+    #[cfg(windows)]
+    {
+        return telemetry::indexer::search_local_files(&query);
+    }
+    #[cfg(not(windows))]
+    Vec::new()
+}
+
+#[tauri::command]
+fn get_ai_config(db: State<'_, Arc<Database>>) -> telemetry::ai_router::AiConfigPublic {
+    telemetry::ai_router::get_ai_config_public(&db)
+}
+
+#[tauri::command]
+fn save_ai_config(
+    db: State<'_, Arc<Database>>,
+    provider: String,
+    api_key: Option<String>,
+    model: String,
+    endpoint: String,
+) -> Result<telemetry::ai_router::AiConfigPublic, String> {
+    telemetry::ai_router::save_ai_config(&db, provider, api_key, model, endpoint)
+}
+
+#[tauri::command]
+async fn parse_ai_intent(
+    db: State<'_, Arc<Database>>,
+    prompt: String,
+) -> Result<telemetry::ai_router::AiIntentResult, String> {
+    telemetry::ai_router::parse_ai_intent(&db, &prompt).await
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateCheckResult {
+    current_version: String,
+    latest_version: String,
+    update_available: bool,
+    release_url: String,
+}
+
+#[tauri::command]
+async fn check_app_updates(app: AppHandle) -> Result<UpdateCheckResult, String> {
+    let current = app.package_info().version.to_string();
+    let client = reqwest::Client::builder()
+        .user_agent("AuraDock-Updater/1.0")
+        .timeout(Duration::from_secs(8))
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let resp = client
+        .get("https://api.github.com/repos/Hyavasti/AuraDock/releases/latest")
+        .send()
+        .await;
+
+    if let Ok(r) = resp {
+        if r.status().is_success() {
+            if let Ok(json) = r.json::<serde_json::Value>().await {
+                let tag = json["tag_name"]
+                    .as_str()
+                    .unwrap_or(&current)
+                    .trim_start_matches('v')
+                    .to_string();
+                let url = json["html_url"]
+                    .as_str()
+                    .unwrap_or("https://github.com/Hyavasti/AuraDock/releases")
+                    .to_string();
+                return Ok(UpdateCheckResult {
+                    update_available: tag != current && !tag.is_empty(),
+                    current_version: current,
+                    latest_version: if tag.is_empty() { "0.1.0".into() } else { tag },
+                    release_url: url,
+                });
+            }
+        }
+    }
+
+    Ok(UpdateCheckResult {
+        current_version: current.clone(),
+        latest_version: current,
+        update_available: false,
+        release_url: "https://github.com/Hyavasti/AuraDock/releases".to_string(),
+    })
 }
 
 #[tauri::command]
@@ -860,6 +1108,7 @@ fn mark_dock_ready(app: AppHandle) {
         let _ = window.show();
         #[cfg(windows)]
         if let Ok(raw_hwnd) = window.hwnd() {
+            win32::hang_guard::set_dock_hwnd(raw_hwnd.0 as isize);
             use windows::Win32::{
                 Foundation::HWND,
                 UI::WindowsAndMessaging::{
@@ -1241,6 +1490,8 @@ fn spawn_cursor_hit_test_guard(app: AppHandle) {
                     }
                 }
 
+                win32::power::track_start_menu_foreground();
+                win32::launcher::track_foreground_app_window();
                 let mut pt = POINT { x: 0, y: 0 };
                 let got_cursor = unsafe { GetCursorPos(&mut pt).is_ok() };
                 let (mouse_down, ctrl_shift_q) = unsafe {
@@ -1478,11 +1729,19 @@ pub fn run() {
             app.manage(db.clone());
 
             #[cfg(windows)]
-            screentime::spawn_screentime_tracker(db);
+            {
+                let db_screentime = db.clone();
+                screentime::spawn_screentime_tracker(db_screentime);
+                let db_index = db.clone();
+                std::thread::spawn(move || {
+                    let _ = telemetry::indexer::load_or_build_app_index(&db_index);
+                });
+            }
 
             spawn_taskbar_watchdog();
             start_taskbar_guard();
             win32::hang_guard::spawn_hang_guard();
+            win32::hotkey::spawn_global_hotkey(app.handle().clone());
 
             if let Some(window) = app.get_webview_window("dock") {
                 let _ = window.set_ignore_cursor_events(true);
@@ -1528,12 +1787,19 @@ pub fn run() {
                 HEADER_LAST_H.store(0, Ordering::SeqCst);
                 let _ = window.app_handle().emit("display-metrics-changed", ());
             }
-            tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed => {
-                #[cfg(windows)]
-                if let Ok(hwnd) = window.hwnd() {
-                    unregister_appbar(hwnd.0 as isize);
+            tauri::WindowEvent::Focused(false) => {
+                if window.label() == "command" {
+                    let _ = window.hide();
                 }
-                set_windows_taskbar_visible(true);
+            }
+            tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed => {
+                if window.label() == "dock" {
+                    #[cfg(windows)]
+                    if let Ok(hwnd) = window.hwnd() {
+                        unregister_appbar(hwnd.0 as isize);
+                    }
+                    set_windows_taskbar_visible(true);
+                }
             }
             _ => {}
         })
@@ -1543,6 +1809,11 @@ pub fn run() {
             load_kv_state,
             save_kv_state,
             launch_app_target,
+            open_file_location,
+            open_uninstall_settings,
+            pick_wallpaper_file,
+            set_still_wallpaper,
+            set_live_wallpaper,
             get_running_apps,
             pick_executable_file,
             get_desktop_apps,
@@ -1596,6 +1867,16 @@ pub fn run() {
             update_appbar_reservation,
             quit_dock_cleanly,
             system_power_action,
+            open_windows_start_menu,
+            toggle_command_bar,
+            hide_command_bar,
+            search_indexed_apps,
+            rebuild_app_index,
+            search_local_files,
+            get_ai_config,
+            save_ai_config,
+            parse_ai_intent,
+            check_app_updates,
         ])
         .run(tauri::generate_context!())
         .expect("error while running AuraDock");

@@ -1,4 +1,5 @@
 import React from 'react';
+import { invoke } from '@tauri-apps/api/core';
 import { ChevronUp, AppWindow } from 'lucide-react';
 import { useTelemetryStore } from '../../store/useTelemetryStore';
 import { WidgetPopoverShell } from './WidgetPopoverShell';
@@ -17,13 +18,9 @@ export const SysTrayWidget: React.FC<SysTrayWidgetProps> = ({ isVertical = false
         type="button"
         title="System Tray"
         onClick={() => setActivePopover('systray')}
-        style={{
-          background: 'oklch(0.21 0.014 250 / 0.72)',
-          borderColor: 'oklch(1 0 0 / 0.09)',
-        }}
         className={`${
-          isVertical ? 'w-11' : 'w-8'
-        } h-9 rounded-xl border flex items-center justify-center cursor-pointer hover:bg-white/10 transition-colors`}
+          isVertical ? 'h-11 w-11' : 'h-7 w-7'
+        } flex cursor-pointer items-center justify-center rounded-full transition-colors hover:bg-white/10`}
       >
         <ChevronUp
           className={`w-3.5 h-3.5 transition-transform duration-150 ${isOpen ? 'rotate-180' : ''}`}
@@ -41,7 +38,14 @@ export const SysTrayWidget: React.FC<SysTrayWidgetProps> = ({ isVertical = false
               <button
                 key={item.id}
                 type="button"
-                onClick={() => triggerTrayClick(item, false)}
+                onClick={() => {
+                  if (item.id.startsWith('win11-tray::')) {
+                    const exePath = item.id.slice('win11-tray::'.length);
+                    void invoke('launch_app_target', { target: exePath, args: [] }).catch(() => {});
+                  } else {
+                    triggerTrayClick(item, false);
+                  }
+                }}
                 onContextMenu={(e) => {
                   e.preventDefault();
                   triggerTrayClick(item, true);

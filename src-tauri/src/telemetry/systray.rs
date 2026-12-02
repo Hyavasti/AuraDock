@@ -309,6 +309,104 @@ pub fn enumerate_systray_icons() -> Vec<SysTrayItem> {
         }
     }
 
+    if items.is_empty() {
+        items = collect_win11_running_tray_apps();
+    }
+
+    items
+}
+
+fn collect_win11_running_tray_apps() -> Vec<SysTrayItem> {
+    use std::os::windows::process::CommandExt;
+    use std::path::Path;
+    use std::process::Command;
+
+    const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+    let running: HashSet<String> = crate::win32::launcher::list_running_process_names()
+        .into_iter()
+        .collect();
+    if running.is_empty() {
+        return Vec::new();
+    }
+
+    let Ok(out) = Command::new("reg")
+        .args(["query", r"HKCU\Control Panel\NotifyIconSettings", "/s"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut items = Vec::new();
+    let mut seen_exes = HashSet::new();
+
+    let mut cur_exe: Option<String> = None;
+    let mut cur_tooltip: Option<String> = None;
+
+    let flush = |exe_opt: &mut Option<String>,
+                 tip_opt: &mut Option<String>,
+                 items: &mut Vec<SysTrayItem>,
+                 seen: &mut HashSet<String>| {
+        if let Some(exe) = exe_opt.take() {
+            let clean_exe = exe.trim().trim_matches('"').to_string();
+            let lower = clean_exe.to_ascii_lowercase();
+            let file_name = Path::new(&lower)
+                .file_name()
+                .and_then(|f| f.to_str())
+                .unwrap_or_default()
+                .to_string();
+            if !file_name.is_empty()
+                && running.contains(&file_name)
+                && !file_name.contains("auradock")
+                && seen.insert(lower)
+            {
+                let label = tip_opt
+                    .take()
+                    .filter(|t| !t.trim().is_empty())
+                    .unwrap_or_else(|| {
+                        Path::new(&clean_exe)
+                            .file_stem()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("App")
+                            .to_string()
+                    });
+                let icon_data_url = crate::win32::icons::resolve_app_icon_data_url(&clean_exe);
+                items.push(SysTrayItem {
+                    id: format!("win11-tray::{}", clean_exe),
+                    tooltip: label,
+                    hwnd: 0,
+                    uid: items.len() as u32,
+                    callback_message: 0,
+                    icon_data_url,
+                });
+            }
+        }
+        *tip_opt = None;
+    };
+
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("HKEY_") {
+            flush(&mut cur_exe, &mut cur_tooltip, &mut items, &mut seen_exes);
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("ExecutablePath") {
+            if let Some(val) = rest.split("REG_SZ").nth(1).or_else(|| rest.split("REG_EXPAND_SZ").nth(1)) {
+                cur_exe = Some(val.trim().to_string());
+            }
+        } else if let Some(rest) = trimmed.strip_prefix("InitialTooltip") {
+            if let Some(val) = rest.split("REG_SZ").nth(1) {
+                cur_tooltip = Some(val.trim().to_string());
+            }
+        }
+    }
+    flush(&mut cur_exe, &mut cur_tooltip, &mut items, &mut seen_exes);
+
     items
 }
 

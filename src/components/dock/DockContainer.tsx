@@ -2,14 +2,24 @@ import React, { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { motion } from "framer-motion";
-import { Check, GripHorizontal, GripVertical, Plus, X } from "lucide-react";
+import { FolderOpen, GripHorizontal, GripVertical, LayoutGrid, Pin, Trash2 } from "lucide-react";
 import { useDockStore } from "../../store/useDockStore";
 import { useTelemetryStore } from "../../store/useTelemetryStore";
+import { useCommandStore } from "../../store/useCommandStore";
 import { DockAppIcon } from "./DockAppIcon";
 import { FolderPill } from "./FolderPill";
 import { FolderPopover } from "./FolderPopover";
 import { DockContextMenu } from "../menus/DockContextMenu";
-import { DockPosition } from "../../types/dock";
+import { DockAppItem, DockEntry, DockPosition } from "../../types/dock";
+import type { IndexedAppItem } from "../../types/command";
+
+const PINNED_START_APPS_KV = "auradock_start_pinned_apps_v2";
+
+interface DockEntryContextState {
+  entry: DockEntry;
+  x: number;
+  y: number;
+}
 
 export const DockContainer: React.FC = () => {
   const entries = useDockStore((s) => s.entries);
@@ -29,6 +39,7 @@ export const DockContainer: React.FC = () => {
 
   const activeWidgetPopover = useTelemetryStore((s) => s.activePopover);
   const setActiveWidgetPopover = useTelemetryStore((s) => s.setActivePopover);
+  const aiModalOpen = useCommandStore((s) => s.aiModalOpen);
   const hydrate = useDockStore((s) => s.hydrate);
   const syncRunningApps = useDockStore((s) => s.syncRunningApps);
 
@@ -37,8 +48,15 @@ export const DockContainer: React.FC = () => {
   const [isDraggingDock, setIsDraggingDock] = useState(false);
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   const [dropTargetIndex, setDropTargetIndex] = useState<number | null>(null);
+  const [appCtxMenu, setAppCtxMenu] = useState<DockEntryContextState | null>(null);
   const [isDockHovered, setIsDockHovered] = useState(false);
+  const [startupPeek, setStartupPeek] = useState(true);
   const hoverHideTimer = useRef<number | null>(null);
+
+  useEffect(() => {
+    const t = window.setTimeout(() => setStartupPeek(false), 3000);
+    return () => window.clearTimeout(t);
+  }, []);
 
   const baseEdge = settings.position.split("-")[0];
   const alignPart = settings.position.split("-")[1];
@@ -46,13 +64,19 @@ export const DockContainer: React.FC = () => {
   const hasOverlay =
     openFolderId !== null ||
     contextMenuOpen ||
+    appCtxMenu !== null ||
     activeModal !== null ||
+    aiModalOpen ||
     activeWidgetPopover !== null;
   const scaleRatio = (settings.dockScale ?? 100) / 100;
   const pillOffsetPx = Math.round(62 * scaleRatio) + 12;
 
   const dismissAllOverlays = React.useCallback(() => {
     dismissDockOverlays();
+    setAppCtxMenu(null);
+    if (useCommandStore.getState().aiModalOpen) {
+      useCommandStore.getState().setAiModalOpen(false);
+    }
     if (useTelemetryStore.getState().activePopover !== null) {
       void setActiveWidgetPopover(null);
     }
@@ -125,9 +149,12 @@ export const DockContainer: React.FC = () => {
   // 1. Keep native HWND sized to max scale (1.35x) including popover/modal envelope
   useEffect(() => {
     if (isDraggingDock) return;
-    const itemCount = entries.length + (isEditing ? 1 : 0);
+    const itemCount = entries.length + 2 + (isEditing ? 1 : 0);
 
-    const basePillLength = Math.max(360, itemCount * 56 + 68);
+    const basePillLength = Math.max(
+      aiModalOpen ? 520 : activeModal === "start-menu" ? 420 : 380,
+      itemCount * 56 + 68
+    );
     const maxPillLength = Math.round(basePillLength * 1.35);
     const maxPillThickness = Math.round(62 * 1.35);
 
@@ -138,11 +165,14 @@ export const DockContainer: React.FC = () => {
       ? Math.max(540, maxPillLength)
       : Math.max(560, maxPillThickness + 470);
 
+    const effectiveEdgeOffset =
+      baseEdge === "top" ? settings.edgeOffset + 44 : settings.edgeOffset;
+
     void invoke("sync_dock_geometry", {
       widthLogical,
       heightLogical,
       position: settings.position,
-      edgeOffset: settings.edgeOffset,
+      edgeOffset: effectiveEdgeOffset,
       axisOffset: settings.axisOffset,
       dockScale: scaleRatio,
     }).catch(() => {});
@@ -285,21 +315,28 @@ export const DockContainer: React.FC = () => {
     window.addEventListener("blur", onDragAbort);
   };
 
-  // 6. Pointer-based dock item reordering in Edit Mode (isolated from × remove button)
+  // 6. Always-on pointer-based dock item reordering (6px threshold prevents accidental drag on click)
   const handleEntryPointerDown = (
     e: React.PointerEvent<HTMLDivElement>,
     startIdx: number
   ) => {
-    if (!isEditing || e.button !== 0) return;
+    if (e.button !== 0) return;
 
-    e.preventDefault();
-    e.stopPropagation();
-
-    setDragIndex(startIdx);
-    setDropTargetIndex(startIdx);
+    const startX = e.clientX;
+    const startY = e.clientY;
+    let dragStarted = false;
     let currentTarget = startIdx;
 
     const onPointerMove = (moveEvt: PointerEvent) => {
+      if (!dragStarted) {
+        if (Math.hypot(moveEvt.clientX - startX, moveEvt.clientY - startY) < 6) {
+          return;
+        }
+        dragStarted = true;
+        setAppCtxMenu(null);
+        setDragIndex(startIdx);
+        setDropTargetIndex(startIdx);
+      }
       const hit = document.elementFromPoint(moveEvt.clientX, moveEvt.clientY);
       const slot = hit?.closest("[data-entry-slot]") as HTMLElement | null;
       if (slot) {
@@ -314,8 +351,20 @@ export const DockContainer: React.FC = () => {
     const onPointerUp = () => {
       window.removeEventListener("pointermove", onPointerMove);
       window.removeEventListener("pointerup", onPointerUp);
-      if (currentTarget !== startIdx) {
-        reorderEntries(startIdx, currentTarget);
+
+      if (dragStarted) {
+        const suppressClick = (clickEvt: MouseEvent) => {
+          clickEvt.preventDefault();
+          clickEvt.stopPropagation();
+        };
+        window.addEventListener("click", suppressClick, { capture: true, once: true });
+        window.setTimeout(
+          () => window.removeEventListener("click", suppressClick, { capture: true }),
+          80
+        );
+        if (currentTarget !== startIdx) {
+          reorderEntries(startIdx, currentTarget);
+        }
       }
       setDragIndex(null);
       setDropTargetIndex(null);
@@ -325,9 +374,33 @@ export const DockContainer: React.FC = () => {
     window.addEventListener("pointerup", onPointerUp);
   };
 
+  const handlePinToStartMenu = async (app: DockAppItem) => {
+    setAppCtxMenu(null);
+    try {
+      const raw = await invoke<string | null>("load_kv_state", { key: PINNED_START_APPS_KV });
+      const list: IndexedAppItem[] = raw ? (JSON.parse(raw) as IndexedAppItem[]) : [];
+      if (!list.some((a) => a.target.toLowerCase() === app.target.toLowerCase())) {
+        list.push({
+          id: app.id,
+          name: app.name,
+          target: app.target,
+          iconDataUrl: app.iconDataUrl ?? null,
+          source: "start_pinned",
+        });
+        await invoke("save_kv_state", {
+          key: PINNED_START_APPS_KV,
+          payload: JSON.stringify(list),
+        });
+      }
+    } catch {
+      // Safe no-op
+    }
+  };
+
   const handleContextMenu = (e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
+    setAppCtxMenu(null);
     if (activeWidgetPopover !== null) {
       void setActiveWidgetPopover(null);
     }
@@ -392,20 +465,7 @@ export const DockContainer: React.FC = () => {
               ? "bottom right"
               : "right center";
 
-  const bannerAlignClass =
-    baseEdge === "bottom" || baseEdge === "top"
-      ? alignPart === "left"
-        ? "left-3"
-        : alignPart === "right"
-          ? "right-3"
-          : "left-1/2 -translate-x-1/2"
-      : alignPart === "top"
-        ? "top-3"
-        : alignPart === "bottom"
-          ? "bottom-3"
-          : "top-1/2 -translate-y-1/2";
-
-  const dockVisible = isDockHovered || hasOverlay || isEditing || isDraggingDock;
+  const dockVisible = isDockHovered || hasOverlay || startupPeek || isEditing || isDraggingDock;
   const hiddenOffset =
     baseEdge === "top"
       ? { y: -88, x: 0 }
@@ -427,31 +487,79 @@ export const DockContainer: React.FC = () => {
       <div onMouseDown={(e) => e.stopPropagation()}>
         <FolderPopover />
         <DockContextMenu />
-      </div>
-
-      {/* Floating Edit Mode Pill */}
-      {isEditing && !hasOverlay && (
-        <div
-          style={{
-            background: "var(--surface-popover)",
-            border: "1px solid var(--border-hairline-strong)",
-            [baseEdge]: `${pillOffsetPx}px`,
-          }}
-          className={`fixed z-40 flex items-center gap-2 rounded-full px-3 py-1.5 text-[11px] font-medium text-[var(--text-primary)] shadow-xl backdrop-blur-xl ${bannerAlignClass}`}
-        >
-          <span className="text-[var(--text-secondary)]">
-            Drag to reorder • × to remove
-          </span>
-          <button
-            type="button"
-            onClick={() => setIsEditing(false)}
-            className="flex cursor-pointer items-center gap-1 rounded-full bg-[var(--accent-active)] px-2.5 py-0.5 text-[11px] font-semibold text-[oklch(0.14_0.02_250)] transition-opacity hover:opacity-90"
+        {appCtxMenu && (
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              left: Math.max(8, Math.min(appCtxMenu.x, window.innerWidth - 196)),
+              ...(baseEdge === "top"
+                ? { top: pillOffsetPx + 44 }
+                : { bottom: pillOffsetPx }),
+              background: "oklch(0.16 0.015 250 / 0.94)",
+              border: "1px solid oklch(1 0 0 / 0.18)",
+            }}
+            className="fixed z-50 w-48 rounded-xl p-1 text-[11px] shadow-2xl backdrop-blur-2xl"
           >
-            <Check className="h-3 w-3" />
-            <span>Done</span>
-          </button>
-        </div>
-      )}
+            <button
+              type="button"
+              onClick={() => {
+                removeEntry(appCtxMenu.entry.id);
+                setAppCtxMenu(null);
+              }}
+              className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-white/90 hover:bg-white/12"
+            >
+              <Trash2 className="h-3.5 w-3.5 text-white/75" />
+              <span>
+                {appCtxMenu.entry.kind === "folder"
+                  ? "Remove Folder from Dock"
+                  : "Remove from Dock"}
+              </span>
+            </button>
+            {appCtxMenu.entry.kind === "app" && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (appCtxMenu.entry.kind === "app") {
+                      void handlePinToStartMenu(appCtxMenu.entry);
+                    }
+                  }}
+                  className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-white/90 hover:bg-white/12"
+                >
+                  <Pin className="h-3.5 w-3.5 text-sky-300" />
+                  <span>Pin to Start Menu</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target =
+                      appCtxMenu.entry.kind === "app" ? appCtxMenu.entry.target : "";
+                    setAppCtxMenu(null);
+                    if (target) {
+                      void invoke("open_file_location", { target }).catch(() => {});
+                    }
+                  }}
+                  className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-white/90 hover:bg-white/12"
+                >
+                  <FolderOpen className="h-3.5 w-3.5 text-amber-300" />
+                  <span>Open File Location</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAppCtxMenu(null);
+                    void invoke("open_uninstall_settings").catch(() => {});
+                  }}
+                  className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-red-200 hover:bg-red-500/20"
+                >
+                  <Trash2 className="h-3.5 w-3.5 text-red-300" />
+                  <span>Uninstall</span>
+                </button>
+              </>
+            )}
+          </div>
+        )}
+      </div>
 
       <motion.nav
         ref={pillRef}
@@ -471,7 +579,7 @@ export const DockContainer: React.FC = () => {
         }}
         style={{
           transformOrigin,
-          background: isEditing || isDraggingDock ? "var(--surface-dock)" : "oklch(0.14 0.01 250 / 0.24)",
+          background: "var(--surface-dock)",
           border: isEditing
             ? "1px solid var(--accent-active)"
             : isDraggingDock
@@ -511,6 +619,54 @@ export const DockContainer: React.FC = () => {
             isVertical ? "flex-col" : "flex-row"
           }`}
         >
+          {/* Minimalist Start Menu Button */}
+          <button
+            type="button"
+            title="Start Menu"
+            onClick={() =>
+              setActiveModal(activeModal === "start-menu" ? null : "start-menu")
+            }
+            style={{
+              background:
+                activeModal === "start-menu"
+                  ? "oklch(0.78 0.12 230 / 0.24)"
+                  : "var(--surface-pill)",
+              border:
+                activeModal === "start-menu"
+                  ? "1px solid var(--accent-active)"
+                  : "1px solid var(--border-hairline)",
+            }}
+            className="flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-[14px] text-sky-300 transition-transform hover:scale-105 hover:bg-[var(--surface-pill-hover)] active:scale-95"
+          >
+            <svg viewBox="0 0 24 24" fill="currentColor" className="h-5 w-5" aria-hidden="true">
+              <path d="M3 3h8.5v8.5H3V3Zm9.5 0H21v8.5h-8.5V3ZM3 12.5h8.5V21H3v-8.5Zm9.5 0H21V21h-8.5v-8.5Z" />
+            </svg>
+          </button>
+
+          {/* Widget Gallery Button */}
+          <button
+            type="button"
+            title="Open Widget Gallery"
+            onClick={() => {
+              void invoke("open_widget_gallery_window").catch(() => {
+                setActiveModal("widgets");
+              });
+            }}
+            style={{
+              background: "var(--surface-pill)",
+              border: "1px solid var(--border-hairline)",
+            }}
+            className="flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-[14px] text-white/90 transition-transform hover:scale-105 hover:bg-[var(--surface-pill-hover)] active:scale-95"
+          >
+            <LayoutGrid className="h-4.5 w-4.5 text-[var(--accent-active)]" />
+          </button>
+
+          <div
+            className={
+              isVertical ? "h-px w-7 bg-white/12" : "h-7 w-px bg-white/12"
+            }
+          />
+
           {entries.map((entry, idx) => {
             const isBeingDragged = dragIndex === idx;
             const isDropTarget =
@@ -526,11 +682,12 @@ export const DockContainer: React.FC = () => {
               >
                 <div
                   onPointerDown={(e) => handleEntryPointerDown(e, idx)}
-                  className={
-                    isEditing
-                      ? "cursor-grab active:cursor-grabbing [&_*]:pointer-events-none"
-                      : ""
-                  }
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    dismissDockOverlays();
+                    setAppCtxMenu({ entry, x: e.clientX, y: e.clientY });
+                  }}
                 >
                   {entry.kind === "app" ? (
                     <DockAppIcon app={entry} />
@@ -538,40 +695,9 @@ export const DockContainer: React.FC = () => {
                     <FolderPill folder={entry} />
                   )}
                 </div>
-
-                {isEditing && (
-                  <button
-                    type="button"
-                    data-remove-entry="true"
-                    title={`Remove ${entry.name}`}
-                    onPointerDown={(e) => {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      removeEntry(entry.id);
-                    }}
-                    className="absolute -right-1.5 -top-1.5 z-30 flex h-4 w-4 cursor-pointer items-center justify-center rounded-full border border-white/25 bg-[oklch(0.45_0.18_25)] text-white shadow-md transition-transform hover:scale-110"
-                  >
-                    <X className="h-2.5 w-2.5" />
-                  </button>
-                )}
               </div>
             );
           })}
-
-          {isEditing && (
-            <button
-              type="button"
-              title="Add App to Dock"
-              onClick={() => setActiveModal("add-app")}
-              style={{
-                background: "var(--surface-pill)",
-                border: "1px dashed var(--accent-active)",
-              }}
-              className="flex h-11 w-11 cursor-pointer items-center justify-center rounded-[14px] text-[var(--accent-active)] transition-colors hover:bg-[var(--surface-pill-hover)]"
-            >
-              <Plus className="h-4 w-4" />
-            </button>
-          )}
         </div>
       </motion.nav>
     </div>

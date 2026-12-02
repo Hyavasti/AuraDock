@@ -5,14 +5,18 @@ use std::process::Command;
 use windows::{
     core::PCWSTR,
     Win32::{
+        Foundation::SIZE,
         Graphics::Gdi::{
             CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, GetObjectW, BITMAP,
-            BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
+            BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP,
         },
         Storage::FileSystem::FILE_ATTRIBUTE_NORMAL,
-        System::Com::{CoInitializeEx, COINIT_MULTITHREADED},
+        System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED},
         UI::{
-            Shell::{ExtractIconExW, SHGetFileInfoW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON},
+            Shell::{
+                ExtractIconExW, IShellItemImageFactory, SHCreateItemFromParsingName,
+                SHGetFileInfoW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SIIGBF_ICONONLY,
+            },
             WindowsAndMessaging::{DestroyIcon, GetIconInfo, HICON, ICONINFO},
         },
     },
@@ -20,44 +24,27 @@ use windows::{
 
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
-fn hicon_to_png_data_url(hicon: HICON) -> Option<String> {
-    if hicon.0.is_null() {
+fn hbitmap_to_png_data_url(hbm: HBITMAP, is_monochrome_mask: bool) -> Option<String> {
+    if hbm.0.is_null() {
         return None;
     }
 
     unsafe {
-        let mut icon_info = ICONINFO::default();
-        if GetIconInfo(hicon, &mut icon_info).is_err() {
-            return None;
-        }
-
-        let target_bmp = if !icon_info.hbmColor.0.is_null() {
-            icon_info.hbmColor
-        } else {
-            icon_info.hbmMask
-        };
-
         let mut bmp = BITMAP::default();
         GetObjectW(
-            target_bmp,
+            hbm,
             std::mem::size_of::<BITMAP>() as i32,
             Some(&mut bmp as *mut _ as *mut _),
         );
 
         let width = bmp.bmWidth;
-        let height = if icon_info.hbmColor.0.is_null() {
+        let height = if is_monochrome_mask {
             bmp.bmHeight / 2
         } else {
             bmp.bmHeight
         };
 
         if width <= 0 || height <= 0 {
-            if !icon_info.hbmColor.0.is_null() {
-                let _ = DeleteObject(icon_info.hbmColor);
-            }
-            if !icon_info.hbmMask.0.is_null() {
-                let _ = DeleteObject(icon_info.hbmMask);
-            }
             return None;
         }
 
@@ -76,10 +63,10 @@ fn hicon_to_png_data_url(hicon: HICON) -> Option<String> {
 
         let mut pixels = vec![0u8; (width * height * 4) as usize];
         let hdc = CreateCompatibleDC(None);
-        let lines = if !icon_info.hbmColor.0.is_null() {
+        let lines = if !is_monochrome_mask {
             GetDIBits(
                 hdc,
-                icon_info.hbmColor,
+                hbm,
                 0,
                 height as u32,
                 Some(pixels.as_mut_ptr() as *mut _),
@@ -91,18 +78,10 @@ fn hicon_to_png_data_url(hicon: HICON) -> Option<String> {
         };
         let _ = DeleteDC(hdc);
 
-        if !icon_info.hbmColor.0.is_null() {
-            let _ = DeleteObject(icon_info.hbmColor);
-        }
-        if !icon_info.hbmMask.0.is_null() {
-            let _ = DeleteObject(icon_info.hbmMask);
-        }
-
         if lines == 0 {
             return None;
         }
 
-        // Convert BGRA -> RGBA and ensure legacy 0-alpha icons remain visible
         let has_alpha = pixels.chunks_exact(4).any(|c| c[3] != 0);
         for chunk in pixels.chunks_exact_mut(4) {
             chunk.swap(0, 2);
@@ -124,6 +103,68 @@ fn hicon_to_png_data_url(hicon: HICON) -> Option<String> {
     }
 }
 
+fn hicon_to_png_data_url(hicon: HICON) -> Option<String> {
+    if hicon.0.is_null() {
+        return None;
+    }
+
+    unsafe {
+        let mut icon_info = ICONINFO::default();
+        if GetIconInfo(hicon, &mut icon_info).is_err() {
+            return None;
+        }
+
+        let result = if !icon_info.hbmColor.0.is_null() {
+            hbitmap_to_png_data_url(icon_info.hbmColor, false)
+        } else {
+            hbitmap_to_png_data_url(icon_info.hbmMask, true)
+        };
+
+        if !icon_info.hbmColor.0.is_null() {
+            let _ = DeleteObject(icon_info.hbmColor);
+        }
+        if !icon_info.hbmMask.0.is_null() {
+            let _ = DeleteObject(icon_info.hbmMask);
+        }
+
+        result
+    }
+}
+
+fn extract_shell_image_sta(shell_target: &str) -> Option<String> {
+    use windows::Win32::UI::Shell::{SIIGBF_BIGGERSIZEOK, SIIGBF_RESIZETOFIT};
+
+    let wide: Vec<u16> = shell_target.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        let factory: IShellItemImageFactory =
+            SHCreateItemFromParsingName(PCWSTR(wide.as_ptr()), None).ok()?;
+        let hbm = factory
+            .GetImage(SIZE { cx: 64, cy: 64 }, SIIGBF_ICONONLY)
+            .or_else(|_| factory.GetImage(SIZE { cx: 64, cy: 64 }, SIIGBF_RESIZETOFIT | SIIGBF_BIGGERSIZEOK))
+            .or_else(|_| factory.GetImage(SIZE { cx: 64, cy: 64 }, Default::default()))
+            .ok()?;
+        let result = hbitmap_to_png_data_url(hbm, false);
+        let _ = DeleteObject(hbm);
+        result
+    }
+}
+
+pub fn extract_shell_app_icon_data_url(shell_target: &str) -> Option<String> {
+    let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    // RPC_E_CHANGED_MODE (0x80010106) means this thread is already MTA; run in a dedicated STA thread
+    if hr.0 == -2147417850i32 {
+        let owned = shell_target.to_string();
+        return std::thread::spawn(move || {
+            let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+            extract_shell_image_sta(&owned)
+        })
+        .join()
+        .ok()
+        .flatten();
+    }
+    extract_shell_image_sta(shell_target)
+}
+
 pub fn extract_file_icon_data_url(file_path: &str) -> Option<String> {
     let path = Path::new(file_path);
     if !path.exists() {
@@ -143,7 +184,7 @@ pub fn extract_file_icon_data_url(file_path: &str) -> Option<String> {
 
     let wide: Vec<u16> = file_path.encode_utf16().chain(std::iter::once(0)).collect();
     unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
 
         // 1. For .exe/.ico/.dll, prefer ExtractIconExW first so we only get embedded app icons
         if ext != "lnk" {
@@ -266,9 +307,18 @@ pub fn resolve_app_icon_data_url(target: &str) -> Option<String> {
         return None;
     }
 
+    if trimmed.starts_with("shell:") {
+        if let Some(icon) = extract_shell_app_icon_data_url(trimmed) {
+            return Some(icon);
+        }
+    }
+
     // 1. Direct file path (.exe, .lnk, etc.)
     if Path::new(trimmed).exists() {
         if let Some(icon) = extract_file_icon_data_url(trimmed) {
+            return Some(icon);
+        }
+        if let Some(icon) = extract_shell_app_icon_data_url(trimmed) {
             return Some(icon);
         }
     }

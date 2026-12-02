@@ -49,6 +49,13 @@ export interface TopIslandPositions {
   controls: number; // 2..98 percentage across top bar
 }
 
+export interface DockThemeSettings {
+  containerHue: number; // 0..360
+  containerChroma: number; // 0..0.08
+  containerOpacity: number; // 0.15..0.90
+  accentHue: number; // 0..360
+}
+
 export interface DockSettings {
   position: DockPosition;
   edgeOffset: number; // 4px to 48px away from the docked screen edge
@@ -62,6 +69,7 @@ export interface DockSettings {
   reserveAppBar: boolean;
   autoHide: boolean;
   accentHue: number;
+  theme?: DockThemeSettings;
 }
 
 export interface PersistedDockState {

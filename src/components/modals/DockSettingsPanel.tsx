@@ -204,14 +204,6 @@ const NumericStepper: React.FC<NumericStepperProps> = ({
           </button>
         </div>
       </div>
-
-      {showLimitNote && (
-        <span className="text-right text-[10px] tabular-nums text-[var(--accent-active)]">
-          Limit: {signed && min > 0 ? `+${min}` : min}
-          {unit} to {signed && max > 0 ? `+${max}` : max}
-          {unit}
-        </span>
-      )}
     </div>
   );
 };
@@ -258,7 +250,7 @@ export const DockSettingsPanel: React.FC<DockSettingsPanelProps> = ({ onClose })
         </button>
       </div>
 
-      <div className="mt-2.5 flex flex-col gap-2.5 text-xs">
+      <div className="mt-3 flex flex-col gap-3 text-xs">
         <div className="flex flex-col gap-1">
           <span className="text-[11px] text-[var(--text-secondary)]">
             Dock Location (or drag dock background)
@@ -336,7 +328,7 @@ export const DockSettingsPanel: React.FC<DockSettingsPanelProps> = ({ onClose })
           onChange={(nextScale) => updateSettings({ servicesScale: nextScale })}
         />
 
-        <div className="flex flex-col gap-1.5 border-t border-[var(--divider-hairline)] pt-2">
+        <div className="flex flex-col gap-2 border-t border-[var(--divider-hairline)] pt-2">
           <div className="flex items-center justify-between">
             <span className="text-[11px] text-[var(--text-secondary)]">
               Top Island Positions (or drag islands)
@@ -354,45 +346,73 @@ export const DockSettingsPanel: React.FC<DockSettingsPanelProps> = ({ onClose })
             </button>
           </div>
 
-          <NumericStepper
-            label="Now Playing X"
-            value={islandPositions.media}
-            min={5}
-            max={95}
-            step={5}
-            unit="%"
-            onChange={(val) =>
-              updateSettings({
-                islandPositions: { ...islandPositions, media: val },
-              })
-            }
-          />
-          <NumericStepper
-            label="Currency & Usage X"
-            value={islandPositions.services}
-            min={5}
-            max={95}
-            step={5}
-            unit="%"
-            onChange={(val) =>
-              updateSettings({
-                islandPositions: { ...islandPositions, services: val },
-              })
-            }
-          />
-          <NumericStepper
-            label="Controls & Time X"
-            value={islandPositions.controls}
-            min={5}
-            max={98}
-            step={5}
-            unit="%"
-            onChange={(val) =>
-              updateSettings({
-                islandPositions: { ...islandPositions, controls: val },
-              })
-            }
-          />
+          <div className="flex items-center justify-between gap-3">
+            <span className="w-28 shrink-0 text-[11px] text-[var(--text-secondary)]">
+              Services X
+            </span>
+            <input
+              type="range"
+              min={0}
+              max={Math.max(0, islandPositions.media - 12)}
+              value={islandPositions.services}
+              onChange={(e) => {
+                const next = Math.min(Number(e.target.value), islandPositions.media - 12);
+                updateSettings({
+                  islandPositions: { ...islandPositions, services: Math.max(0, next) },
+                });
+              }}
+              className="h-1.5 flex-1 cursor-pointer accent-[var(--accent-active)]"
+            />
+            <span className="w-10 shrink-0 text-right font-mono text-[10.5px] tabular-nums text-[var(--text-primary)]">
+              {islandPositions.services}%
+            </span>
+          </div>
+
+          <div className="flex items-center justify-between gap-3">
+            <span className="w-28 shrink-0 text-[11px] text-[var(--text-secondary)]">
+              Now Playing X
+            </span>
+            <input
+              type="range"
+              min={Math.min(88, islandPositions.services + 12)}
+              max={Math.max(12, islandPositions.controls - 12)}
+              value={islandPositions.media}
+              onChange={(e) => {
+                const minM = islandPositions.services + 12;
+                const maxM = islandPositions.controls - 12;
+                const next = Math.max(minM, Math.min(maxM, Number(e.target.value)));
+                updateSettings({
+                  islandPositions: { ...islandPositions, media: next },
+                });
+              }}
+              className="h-1.5 flex-1 cursor-pointer accent-[var(--accent-active)]"
+            />
+            <span className="w-10 shrink-0 text-right font-mono text-[10.5px] tabular-nums text-[var(--text-primary)]">
+              {islandPositions.media}%
+            </span>
+          </div>
+
+          <div className="flex items-center justify-between gap-3">
+            <span className="w-28 shrink-0 text-[11px] text-[var(--text-secondary)]">
+              Controls X
+            </span>
+            <input
+              type="range"
+              min={Math.min(100, islandPositions.media + 12)}
+              max={100}
+              value={islandPositions.controls}
+              onChange={(e) => {
+                const next = Math.max(islandPositions.media + 12, Number(e.target.value));
+                updateSettings({
+                  islandPositions: { ...islandPositions, controls: Math.min(100, next) },
+                });
+              }}
+              className="h-1.5 flex-1 cursor-pointer accent-[var(--accent-active)]"
+            />
+            <span className="w-10 shrink-0 text-right font-mono text-[10.5px] tabular-nums text-[var(--text-primary)]">
+              {islandPositions.controls}%
+            </span>
+          </div>
         </div>
 
         <NumericStepper
@@ -422,17 +442,6 @@ export const DockSettingsPanel: React.FC<DockSettingsPanelProps> = ({ onClose })
           step={2}
           onChange={(cornerRadius) => updateSettings({ cornerRadius })}
         />
-
-        <label className="flex cursor-pointer items-center justify-between pt-0.5 text-[11px] text-[var(--text-secondary)]">
-          <span>Reserve Screen Space</span>
-          <input
-            type="checkbox"
-            checked={settings.reserveAppBar}
-            onChange={(e) =>
-              updateSettings({ reserveAppBar: e.target.checked })
-            }
-          />
-        </label>
 
         <div className="flex flex-col gap-1.5 border-t border-[var(--divider-hairline)] pt-2">
           <button

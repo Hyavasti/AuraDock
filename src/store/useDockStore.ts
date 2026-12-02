@@ -10,6 +10,7 @@ import {
   DockSettings,
   PersistedDockState,
 } from "../types/dock";
+import { applyThemeTokens, DEFAULT_THEME } from "../utils/applyThemeTokens";
 
 const DEFAULT_ENTRIES: DockEntry[] = [
   {
@@ -38,40 +39,6 @@ const DEFAULT_ENTRIES: DockEntry[] = [
     iconKey: "code",
     accentHue: 215,
     isRunning: true,
-  },
-  {
-    id: "app-android-studio",
-    kind: "app",
-    name: "Android Studio",
-    target: "studio64.exe",
-    iconKey: "terminal",
-    accentHue: 150,
-    isRunning: false,
-  },
-  {
-    id: "folder-games",
-    kind: "folder",
-    name: "Games",
-    apps: [
-      {
-        id: "app-steam",
-        kind: "app",
-        name: "Steam",
-        target: "steam://open/main",
-        iconKey: "music",
-        accentHue: 230,
-        isRunning: false,
-      },
-      {
-        id: "app-xbox",
-        kind: "app",
-        name: "Xbox",
-        target: "xbox:",
-        iconKey: "music",
-        accentHue: 140,
-        isRunning: false,
-      },
-    ],
   },
   {
     id: "app-explorer",
@@ -114,6 +81,7 @@ export interface NewAppInput {
   target: string;
   args?: string[];
   iconKey: AppIconKey;
+  iconDataUrl?: string | null;
   accentHue: number;
 }
 
@@ -126,7 +94,7 @@ interface DockStore {
   draggedAppId: string | null;
   hoveredTargetId: string | null;
   contextMenu: ContextMenuState;
-  activeModal: "widgets" | "settings" | "add-app" | null;
+  activeModal: "widgets" | "settings" | "add-app" | "start-menu" | null;
 
   hydrate: () => Promise<void>;
   persist: () => Promise<void>;
@@ -136,7 +104,7 @@ interface DockStore {
   importDesktopApps: () => Promise<number>;
   removeEntry: (entryId: string) => void;
   reorderEntries: (fromIndex: number, toIndex: number) => void;
-  launchApp: (app: DockAppItem) => Promise<void>;
+  launchApp: (app: DockAppItem) => Promise<"launched" | "restored" | "minimized">;
   syncRunningApps: () => Promise<void>;
   setOpenFolder: (folderId: string | null) => void;
   setDraggedApp: (appId: string | null) => void;
@@ -146,7 +114,7 @@ interface DockStore {
   ejectAppFromFolder: (folderId: string, appId: string) => void;
   openContextMenu: (x: number, y: number) => void;
   closeContextMenu: () => void;
-  setActiveModal: (modal: "widgets" | "settings" | "add-app" | null) => void;
+  setActiveModal: (modal: "widgets" | "settings" | "add-app" | "start-menu" | null) => void;
   dismissOverlays: () => void;
   updateSettings: (partial: Partial<DockSettings>) => void;
   quitDock: () => Promise<void>;
@@ -190,17 +158,39 @@ export const useDockStore = create<DockStore>((set, get) => ({
       if (raw) {
         const parsed = JSON.parse(raw) as PersistedDockState;
         if (Array.isArray(parsed.entries) && parsed.entries.length > 0) {
-          set({
-            entries: parsed.entries,
-            settings: {
-              ...DEFAULT_SETTINGS,
-              ...parsed.settings,
-              islandPositions: {
-                ...DEFAULT_SETTINGS.islandPositions,
-                ...parsed.settings?.islandPositions,
-              },
+          const needsDefaultCleanup =
+            typeof localStorage !== "undefined" &&
+            localStorage.getItem("auradock_migrated_defaults_v3") !== "1";
+
+          let initialEntries = parsed.entries;
+          if (needsDefaultCleanup) {
+            initialEntries = parsed.entries.filter(
+              (entry) => entry.id !== "folder-games" && entry.id !== "app-android-studio"
+            );
+            try {
+              localStorage.setItem("auradock_migrated_defaults_v3", "1");
+            } catch {
+              // Ignore storage errors
+            }
+          }
+
+          const mergedSettings: DockSettings = {
+            ...DEFAULT_SETTINGS,
+            ...parsed.settings,
+            islandPositions: {
+              ...DEFAULT_SETTINGS.islandPositions,
+              ...parsed.settings?.islandPositions,
             },
+            theme: parsed.settings?.theme ?? DEFAULT_THEME,
+          };
+          applyThemeTokens(mergedSettings.theme);
+          set({
+            entries: initialEntries,
+            settings: mergedSettings,
           });
+          if (needsDefaultCleanup && initialEntries.length !== parsed.entries.length) {
+            get().persist();
+          }
         }
       }
     } catch {
@@ -318,6 +308,7 @@ export const useDockStore = create<DockStore>((set, get) => ({
       target: trimmedTarget,
       args: input.args,
       iconKey: input.iconKey,
+      iconDataUrl: input.iconDataUrl ?? undefined,
       accentHue: input.accentHue,
       isRunning: false,
     };
@@ -330,23 +321,25 @@ export const useDockStore = create<DockStore>((set, get) => ({
     }));
     await get().persist();
 
-    // Resolve native executable icon in the background
-    try {
-      const extracted = await invoke<string | null>("resolve_app_icon", {
-        target: trimmedTarget,
-      });
-      if (extracted) {
-        set((state) => ({
-          entries: state.entries.map((entry) =>
-            entry.kind === "app" && entry.id === newId
-              ? { ...entry, iconDataUrl: extracted }
-              : entry
-          ),
-        }));
-        void get().persist();
+    // Resolve native executable icon in the background if not already provided
+    if (!input.iconDataUrl) {
+      try {
+        const extracted = await invoke<string | null>("resolve_app_icon", {
+          target: trimmedTarget,
+        });
+        if (extracted) {
+          set((state) => ({
+            entries: state.entries.map((entry) =>
+              entry.kind === "app" && entry.id === newId
+                ? { ...entry, iconDataUrl: extracted }
+                : entry
+            ),
+          }));
+          void get().persist();
+        }
+      } catch {
+        // Keep fallback vector icon
       }
-    } catch {
-      // Keep fallback vector icon
     }
 
     return { added: true };
@@ -417,7 +410,7 @@ export const useDockStore = create<DockStore>((set, get) => ({
   },
 
   launchApp: async (app) => {
-    if (get().isEditing) return;
+    if (get().isEditing) return "launched";
 
     set((state) => ({
       entries: state.entries.map((entry) => {
@@ -439,16 +432,21 @@ export const useDockStore = create<DockStore>((set, get) => ({
       activeModal: null,
     }));
 
+    let outcome: "launched" | "restored" | "minimized" = "launched";
     try {
-      await invoke("launch_app_target", {
+      const res = await invoke<string>("launch_app_target", {
         target: app.target,
         args: app.args ?? [],
       });
+      if (res === "minimized" || res === "restored" || res === "launched") {
+        outcome = res;
+      }
     } catch {
       // Safe no-op in web preview
     }
     await get().persist();
     window.setTimeout(() => void get().syncRunningApps(), 1200);
+    return outcome;
   },
 
   syncRunningApps: async () => {
@@ -633,15 +631,19 @@ export const useDockStore = create<DockStore>((set, get) => ({
   },
 
   updateSettings: (partial) => {
-    set((state) => ({
-      settings: {
+    set((state) => {
+      const nextSettings: DockSettings = {
         ...state.settings,
         ...partial,
         ...(partial.position !== undefined && partial.axisOffset === undefined
           ? { axisOffset: 0 }
           : {}),
-      },
-    }));
+      };
+      if (partial.theme !== undefined) {
+        applyThemeTokens(nextSettings.theme);
+      }
+      return { settings: nextSettings };
+    });
     if (persistTimer) window.clearTimeout(persistTimer);
     persistTimer = window.setTimeout(() => {
       void get().persist();

@@ -1,18 +1,16 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { emit, listen } from "@tauri-apps/api/event";
+import { listen } from "@tauri-apps/api/event";
 import { motion } from "framer-motion";
 import {
   LayoutGrid,
-  Pencil,
-  Plus,
-  Power,
   Settings2,
   SlidersHorizontal,
 } from "lucide-react";
 import { useDockStore } from "../../store/useDockStore";
 import { useTelemetryStore } from "../../store/useTelemetryStore";
 import { useWidgetStore } from "../../store/useWidgetStore";
+import { useCommandStore } from "../../store/useCommandStore";
 import { MediaWidget } from "../widgets/MediaWidget";
 import { WidgetStrip } from "../widgets/WidgetStrip";
 import { QuickTogglesWidget } from "../widgets/QuickTogglesWidget";
@@ -24,32 +22,31 @@ import { WidgetGalleryModal } from "../modals/WidgetGalleryModal";
 
 function formatMinimalTime(date: Date): string {
   return date.toLocaleTimeString(undefined, {
-    hour: "numeric",
+    hour: "2-digit",
     minute: "2-digit",
+    hour12: false,
   });
 }
 
 type IslandKey = "media" | "services" | "controls";
 
 const TRANSLUCENT_ISLAND_STYLE: React.CSSProperties = {
-  background: "oklch(0.14 0.01 250 / 0.24)",
+  background: "var(--surface-dock)",
   border: "1px solid oklch(1 0 0 / 0.08)",
   boxShadow: "0 4px 16px oklch(0.04 0.01 250 / 0.16)",
 };
 
 function anchorTransform(pct: number): string {
-  return pct >= 88 ? "translateX(-100%)" : pct <= 12 ? "translateX(0%)" : "translateX(-50%)";
+  return `translateX(-${pct}%)`;
 }
 
 function anchorOrigin(pct: number): string {
-  return pct >= 88 ? "top right" : pct <= 12 ? "top left" : "top center";
+  return pct >= 80 ? "top right" : pct <= 20 ? "top left" : "top center";
 }
 
 function getIntervalPx(pct: number, width: number, winW: number): [number, number] {
-  const x = (pct / 100) * winW;
-  if (pct >= 88) return [x - width, x];
-  if (pct <= 12) return [x, x + width];
-  return [x - width / 2, x + width / 2];
+  const left = (pct / 100) * (winW - width);
+  return [left, left + width];
 }
 
 export const HeaderBar: React.FC = () => {
@@ -72,6 +69,12 @@ export const HeaderBar: React.FC = () => {
 
   const [menuOpen, setMenuOpen] = useState(false);
   const [isHeaderHovered, setIsHeaderHovered] = useState(false);
+  const [startupPeek, setStartupPeek] = useState(true);
+
+  useEffect(() => {
+    const t = window.setTimeout(() => setStartupPeek(false), 3000);
+    return () => window.clearTimeout(t);
+  }, []);
   const [draggingIsland, setDraggingIsland] = useState<IslandKey | null>(null);
   const [dragPct, setDragPct] = useState<number | null>(null);
   const [clockText, setClockText] = useState(() => formatMinimalTime(new Date()));
@@ -84,13 +87,15 @@ export const HeaderBar: React.FC = () => {
 
   const settingsOpen = activeModal === "settings";
   const galleryOpen = activeModal === "widgets";
+  const aiModalOpen = useCommandStore((s) => s.aiModalOpen);
   const hasOverlay =
     menuOpen ||
     settingsOpen ||
     galleryOpen ||
+    aiModalOpen ||
     activeWidgetPopover !== null ||
     draggingIsland !== null;
-  const headerVisible = isHeaderHovered || hasOverlay;
+  const headerVisible = isHeaderHovered || hasOverlay || startupPeek;
 
   const isEnabled = (id: string) => widgets.some((w) => w.id === id && w.enabled);
 
@@ -110,6 +115,9 @@ export const HeaderBar: React.FC = () => {
     setMenuOpen(false);
     if (useDockStore.getState().activeModal !== null) {
       setActiveModal(null);
+    }
+    if (useCommandStore.getState().aiModalOpen) {
+      useCommandStore.getState().setAiModalOpen(false);
     }
     if (useTelemetryStore.getState().activePopover !== null) {
       void setActiveWidgetPopover(null);
@@ -311,19 +319,19 @@ export const HeaderBar: React.FC = () => {
         (refs[k].current?.offsetWidth ?? 180) * scales[k];
 
       const myW = widthOf(key);
-      const safeLeftPx = 12;
-      const safeRightPx = winW - 155; // Keep top-right window close/min/max clear
-      const gap = 12;
+      const safeLeftPx = 6;
+      const safeRightPx = winW - 6;
+      const usableSpan = Math.max(winW - myW, 1);
+      const gap = 10;
 
-      let candidate = Math.max(3, Math.min(92, rawPct));
-      const [myL0, myR0] = getIntervalPx(candidate, myW, winW);
-      if (myL0 < safeLeftPx) {
-        candidate = ((safeLeftPx + (candidate <= 12 ? 0 : myW / 2)) / winW) * 100;
-      } else if (myR0 > safeRightPx) {
-        candidate =
-          ((safeRightPx - (candidate >= 88 ? 0 : myW / 2)) / winW) * 100;
-      }
+      const clampToScreen = (pct: number) => {
+        const minPct = (safeLeftPx / usableSpan) * 100;
+        const maxPct = ((safeRightPx - myW) / usableSpan) * 100;
+        if (minPct > maxPct) return 50;
+        return Math.max(minPct, Math.min(maxPct, pct));
+      };
 
+      let candidate = clampToScreen(rawPct);
       const [myL, myR] = getIntervalPx(candidate, myW, winW);
       const myCenter = (myL + myR) / 2;
 
@@ -339,18 +347,16 @@ export const HeaderBar: React.FC = () => {
         if (myR + gap > oL && myL - gap < oR) {
           const oCenter = (oL + oR) / 2;
           if (myCenter < oCenter) {
-            const targetRight = oL - gap;
-            const newCenter = targetRight - myW / 2;
-            if (newCenter - myW / 2 >= safeLeftPx) {
-              candidate = (newCenter / winW) * 100;
+            const targetLeft = oL - gap - myW;
+            if (targetLeft >= safeLeftPx) {
+              candidate = clampToScreen((targetLeft / usableSpan) * 100);
             } else {
               return storedPositions[key];
             }
           } else {
             const targetLeft = oR + gap;
-            const newCenter = targetLeft + myW / 2;
-            if (newCenter + myW / 2 <= safeRightPx) {
-              candidate = (newCenter / winW) * 100;
+            if (targetLeft + myW <= safeRightPx) {
+              candidate = clampToScreen((targetLeft / usableSpan) * 100);
             } else {
               return storedPositions[key];
             }
@@ -358,7 +364,7 @@ export const HeaderBar: React.FC = () => {
         }
       }
 
-      return Math.max(3, Math.min(92, candidate));
+      return Math.max(0, Math.min(100, candidate));
     },
     [mediaScale, servicesScale, headerScale, storedPositions]
   );
@@ -368,7 +374,9 @@ export const HeaderBar: React.FC = () => {
     const targetEl = e.target as HTMLElement | null;
     if (
       targetEl &&
-      targetEl.closest("input, select, textarea, [data-no-island-drag]")
+      targetEl.closest(
+        "input, select, textarea, [data-no-island-drag], [data-widget-id], [data-widget-overflow]"
+      )
     ) {
       return;
     }
@@ -436,13 +444,6 @@ export const HeaderBar: React.FC = () => {
     window.addEventListener("mousemove", onMouseMove);
     window.addEventListener("mouseup", stopDrag);
     window.addEventListener("blur", stopDrag);
-  };
-
-  const sendDockAction = (type: "add-app" | "toggle-edit") => {
-    setMenuOpen(false);
-    setActiveModal(null);
-    void setActiveWidgetPopover(null);
-    void emit("dock-action", { type });
   };
 
   const mediaPct = getIslandPct("media");
@@ -548,7 +549,7 @@ export const HeaderBar: React.FC = () => {
           {isEnabled("volume") && <VolumeWidget />}
           {isEnabled("notifications") && <NotificationsWidget />}
 
-          <span className="px-1 text-[11px] font-medium tabular-nums text-[var(--text-primary)]/90 drop-shadow-sm">
+          <span className="whitespace-nowrap px-1.5 font-mono text-[11px] font-medium tabular-nums text-[var(--text-primary)]/90 drop-shadow-sm">
             {clockText}
           </span>
 
@@ -577,26 +578,8 @@ export const HeaderBar: React.FC = () => {
                   background: "var(--surface-popover)",
                   border: "1px solid var(--border-hairline-strong)",
                 }}
-                className="absolute right-0 top-full z-50 mt-2.5 w-48 overflow-hidden rounded-2xl py-1.5 shadow-2xl backdrop-blur-2xl"
+                className="absolute right-0 top-full z-50 mt-2.5 w-52 overflow-hidden rounded-2xl p-1.5 shadow-2xl backdrop-blur-2xl"
               >
-                <button
-                  type="button"
-                  onClick={() => sendDockAction("add-app")}
-                  className="flex w-full cursor-pointer items-center gap-2.5 px-3 py-1.5 text-left text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-pill-hover)]"
-                >
-                  <Plus className="h-3.5 w-3.5 text-[var(--accent-active)]" />
-                  <span>Add App to Dock...</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => sendDockAction("toggle-edit")}
-                  className="flex w-full cursor-pointer items-center gap-2.5 px-3 py-1.5 text-left text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-pill-hover)]"
-                >
-                  <Pencil className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-                  <span>Edit Dock Apps</span>
-                </button>
-
                 <button
                   type="button"
                   onClick={() => {
@@ -607,7 +590,7 @@ export const HeaderBar: React.FC = () => {
                       setActiveModal("widgets");
                     });
                   }}
-                  className="flex w-full cursor-pointer items-center gap-2.5 px-3 py-1.5 text-left text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-pill-hover)]"
+                  className="flex w-full cursor-pointer items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-pill-hover)]"
                 >
                   <LayoutGrid className="h-3.5 w-3.5 text-[var(--accent-active)]" />
                   <span>Widgets...</span>
@@ -620,21 +603,10 @@ export const HeaderBar: React.FC = () => {
                     if (activeWidgetPopover !== null) void setActiveWidgetPopover(null);
                     setActiveModal("settings");
                   }}
-                  className="flex w-full cursor-pointer items-center gap-2.5 px-3 py-1.5 text-left text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-pill-hover)]"
+                  className="flex w-full cursor-pointer items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-pill-hover)]"
                 >
                   <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
                   <span>Island Sizes & Positions...</span>
-                </button>
-
-                <div className="my-1 h-px w-full bg-[var(--divider-hairline)]" />
-
-                <button
-                  type="button"
-                  onClick={() => void invoke("quit_dock_cleanly")}
-                  className="flex w-full cursor-pointer items-center gap-2.5 px-3 py-1.5 text-left text-xs font-medium text-red-300 hover:bg-red-500/15"
-                >
-                  <Power className="h-3.5 w-3.5" />
-                  <span>Quit AuraDock</span>
                 </button>
               </div>
             )}
@@ -652,7 +624,7 @@ export const HeaderBar: React.FC = () => {
             background: "var(--surface-popover)",
             border: "1px solid var(--border-hairline-strong)",
           }}
-          className="fixed right-2.5 top-12 z-50 max-h-[370px] w-72 overflow-y-auto rounded-[18px] p-3.5 shadow-2xl backdrop-blur-2xl"
+          className="fixed right-2.5 top-12 z-50 max-h-[380px] w-[340px] max-w-[92vw] overflow-y-auto rounded-[18px] p-3.5 shadow-2xl backdrop-blur-2xl"
         >
           <DockSettingsPanel onClose={() => setActiveModal(null)} />
         </div>
