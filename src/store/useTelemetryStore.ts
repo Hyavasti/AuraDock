@@ -3,12 +3,18 @@ import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
 import type {
   BluetoothDeviceItem,
+  CalendarMonthPayload,
   CurrencyRatesPayload,
   DriveInfo,
+  GmailInboxPayload,
+  GmailTab,
   HardwareState,
+  MarketsPayload,
   MediaState,
   NotificationsPayload,
   ScreenTimePayload,
+  SocialAccountConfig,
+  SocialCountersPayload,
   SysTrayItem,
   VolumeState,
   WeatherCityOption,
@@ -60,6 +66,11 @@ interface TelemetryStore {
   fx: CurrencyRatesPayload;
   weather: WeatherPayload;
   notifications: NotificationsPayload;
+  calendar: CalendarMonthPayload;
+  social: SocialCountersPayload;
+  markets: MarketsPayload;
+  gmail: GmailInboxPayload;
+  gmailTab: GmailTab;
   fxAmount: number;
   fxFrom: string;
   fxTo: string;
@@ -74,6 +85,30 @@ interface TelemetryStore {
   searchWeatherCities: (query: string) => Promise<WeatherCityOption[]>;
   refreshNotifications: () => Promise<void>;
   dismissNotification: (id: number) => Promise<void>;
+  refreshCalendar: (year?: number, month?: number) => Promise<void>;
+  createCalendarEvent: (input: {
+    title: string;
+    date: string;
+    startTime: string;
+    endTime: string;
+    category: string;
+    joinUrl?: string;
+  }) => Promise<void>;
+  updateCalendarEvent: (
+    id: string,
+    updates: { status?: string; date?: string }
+  ) => Promise<void>;
+  deleteCalendarEvent: (id: string) => Promise<void>;
+  setCalendarIcsUrl: (url: string) => Promise<void>;
+  importCalendarIcs: (icsText: string) => Promise<void>;
+  refreshSocial: () => Promise<void>;
+  saveSocialConfig: (accounts: SocialAccountConfig[], youtubeApiKey?: string) => Promise<void>;
+  refreshMarkets: () => Promise<void>;
+  saveMarketsWatchlist: (cryptoIds: string[], stockSymbols: string[]) => Promise<void>;
+  refreshGmail: (tab?: GmailTab) => Promise<void>;
+  connectGmail: (clientId: string, clientSecret?: string) => Promise<void>;
+  disconnectGmail: () => Promise<void>;
+  markGmailRead: (id: string) => Promise<void>;
   refreshWifiList: () => Promise<void>;
   refreshBluetoothList: () => Promise<void>;
   connectWifiNetwork: (ssid: string, password?: string) => Promise<void>;
@@ -141,6 +176,32 @@ export const useTelemetryStore = create<TelemetryStore>((set, get) => ({
     accessGranted: true,
     items: [],
   },
+  calendar: {
+    year: new Date().getFullYear(),
+    month: new Date().getMonth() + 1,
+    icsUrl: '',
+    events: [],
+  },
+  social: {
+    youtubeApiKeySet: false,
+    isCached: true,
+    accounts: [],
+  },
+  markets: {
+    isCached: true,
+    cryptoIds: ['bitcoin', 'ethereum', 'solana'],
+    stockSymbols: ['NVDA', 'AAPL', 'MSFT'],
+    items: [],
+  },
+  gmail: {
+    connected: false,
+    email: '',
+    unreadCount: 0,
+    isCached: false,
+    tab: 'unread',
+    messages: [],
+  },
+  gmailTab: 'unread',
   fxAmount: 1,
   fxFrom: 'USD',
   fxTo: 'PHP',
@@ -176,6 +237,14 @@ export const useTelemetryStore = create<TelemetryStore>((set, get) => ({
       await get().refreshBluetoothList();
     } else if (next === 'notifications') {
       await get().refreshNotifications();
+    } else if (next === 'calendar') {
+      await get().refreshCalendar();
+    } else if (next === 'social') {
+      await get().refreshSocial();
+    } else if (next === 'markets') {
+      await get().refreshMarkets();
+    } else if (next === 'gmail') {
+      await get().refreshGmail();
     }
   },
 
@@ -248,6 +317,138 @@ export const useTelemetryStore = create<TelemetryStore>((set, get) => ({
       },
     }));
     await invoke('dismiss_notification', { id }).catch(() => {});
+  },
+
+  refreshCalendar: async (year, month) => {
+    const cur = get().calendar;
+    const y = year ?? cur.year;
+    const m = month ?? cur.month;
+    const payload = await invoke<CalendarMonthPayload>('get_calendar_events', {
+      year: y,
+      month: m,
+    }).catch(() => cur);
+    set({ calendar: payload });
+  },
+
+  createCalendarEvent: async (input) => {
+    await invoke('create_calendar_event', {
+      title: input.title,
+      date: input.date,
+      startTime: input.startTime,
+      endTime: input.endTime,
+      category: input.category,
+      joinUrl: input.joinUrl ?? null,
+    });
+    await get().refreshCalendar();
+  },
+
+  updateCalendarEvent: async (id, updates) => {
+    await invoke('update_calendar_event', {
+      id,
+      status: updates.status ?? null,
+      date: updates.date ?? null,
+    });
+    await get().refreshCalendar();
+  },
+
+  deleteCalendarEvent: async (id) => {
+    await invoke('delete_calendar_event', { id }).catch(() => {});
+    await get().refreshCalendar();
+  },
+
+  setCalendarIcsUrl: async (url) => {
+    const cur = get().calendar;
+    const payload = await invoke<CalendarMonthPayload>('set_calendar_ics_url', {
+      url,
+      year: cur.year,
+      month: cur.month,
+    });
+    set({ calendar: payload });
+  },
+
+  importCalendarIcs: async (icsText) => {
+    const cur = get().calendar;
+    const payload = await invoke<CalendarMonthPayload>('import_calendar_ics', {
+      icsText,
+      year: cur.year,
+      month: cur.month,
+    });
+    set({ calendar: payload });
+  },
+
+  refreshSocial: async () => {
+    const social = await invoke<SocialCountersPayload>('get_social_counters').catch(
+      () => get().social
+    );
+    set({ social });
+  },
+
+  saveSocialConfig: async (accounts, youtubeApiKey) => {
+    const social = await invoke<SocialCountersPayload>('save_social_config', {
+      accounts,
+      youtubeApiKey: youtubeApiKey ?? null,
+    }).catch(() => get().social);
+    set({ social });
+  },
+
+  refreshMarkets: async () => {
+    const markets = await invoke<MarketsPayload>('get_markets_snapshot').catch(
+      () => get().markets
+    );
+    set({ markets });
+  },
+
+  saveMarketsWatchlist: async (cryptoIds, stockSymbols) => {
+    const markets = await invoke<MarketsPayload>('save_markets_watchlist', {
+      cryptoIds,
+      stockSymbols,
+    }).catch(() => get().markets);
+    set({ markets });
+  },
+
+  refreshGmail: async (tab) => {
+    const targetTab = tab ?? get().gmailTab;
+    set({ gmailTab: targetTab });
+    const gmail = await invoke<GmailInboxPayload>('get_gmail_inbox', {
+      tab: targetTab,
+    }).catch(() => get().gmail);
+    set({ gmail });
+  },
+
+  connectGmail: async (clientId, clientSecret) => {
+    const gmail = await invoke<GmailInboxPayload>('connect_gmail', {
+      clientId,
+      clientSecret: clientSecret || null,
+    });
+    set({ gmail, gmailTab: 'unread' });
+  },
+
+  disconnectGmail: async () => {
+    await invoke('disconnect_gmail').catch(() => {});
+    set({
+      gmail: {
+        connected: false,
+        email: '',
+        unreadCount: 0,
+        isCached: false,
+        tab: 'unread',
+        messages: [],
+      },
+    });
+  },
+
+  markGmailRead: async (id) => {
+    set((state) => ({
+      gmail: {
+        ...state.gmail,
+        unreadCount: Math.max(0, state.gmail.unreadCount - 1),
+        messages: state.gmail.messages.map((m) =>
+          m.id === id ? { ...m, isUnread: false } : m
+        ),
+      },
+    }));
+    await invoke('mark_gmail_read', { id }).catch(() => {});
+    await get().refreshGmail();
   },
 
   refreshWifiList: async () => {

@@ -18,10 +18,11 @@ use win32::{
 
 #[cfg(windows)]
 use telemetry::{
-    currency, hardware, media, notifications, screentime, storage, systray, volume, weather,
-    BluetoothDeviceItem, CurrencyRatesPayload, DriveInfo, HardwareState, MediaState,
-    NotificationsPayload, SysTrayItem, VolumeState, WeatherCityOption, WeatherPayload,
-    WifiNetworkItem,
+    calendar, currency, gmail, hardware, markets, media, notifications, screentime, social,
+    storage, systray, volume, weather, BluetoothDeviceItem, CalendarEventItem,
+    CalendarMonthPayload, CurrencyRatesPayload, DriveInfo, GmailInboxPayload, HardwareState,
+    MarketsPayload, MediaState, NotificationsPayload, SocialAccountConfig, SocialCountersPayload,
+    SysTrayItem, VolumeState, WeatherCityOption, WeatherPayload, WifiNetworkItem,
 };
 
 static LAST_X: AtomicI32 = AtomicI32::new(i32::MIN);
@@ -59,6 +60,20 @@ fn load_dock_state(db: State<'_, Arc<Database>>) -> Result<Option<String>, Strin
 #[tauri::command]
 fn save_dock_state(db: State<'_, Arc<Database>>, payload: String) -> Result<(), String> {
     db.set_state("dock_layout_v1", &payload)
+}
+
+#[tauri::command]
+fn load_kv_state(db: State<'_, Arc<Database>>, key: String) -> Result<Option<String>, String> {
+    db.get_state(&key)
+}
+
+#[tauri::command]
+fn save_kv_state(
+    db: State<'_, Arc<Database>>,
+    key: String,
+    payload: String,
+) -> Result<(), String> {
+    db.set_state(&key, &payload)
 }
 
 #[tauri::command]
@@ -371,6 +386,206 @@ fn click_systray_item(
 }
 
 #[tauri::command]
+async fn get_calendar_events(
+    db: State<'_, Arc<Database>>,
+    year: Option<i32>,
+    month: Option<u32>,
+) -> Result<CalendarMonthPayload, String> {
+    #[cfg(windows)]
+    {
+        let (def_y, def_m) = calendar::current_year_month();
+        let y = year.unwrap_or(def_y);
+        let m = month.unwrap_or(def_m).clamp(1, 12);
+        return Ok(calendar::get_month_payload(&db, y, m).await);
+    }
+    #[cfg(not(windows))]
+    Err("Unsupported platform".into())
+}
+
+#[tauri::command]
+fn create_calendar_event(
+    db: State<'_, Arc<Database>>,
+    title: String,
+    date: String,
+    start_time: String,
+    end_time: String,
+    category: String,
+    join_url: Option<String>,
+) -> Result<CalendarEventItem, String> {
+    #[cfg(windows)]
+    {
+        return calendar::create_local_event(
+            &db,
+            title,
+            date,
+            start_time,
+            end_time,
+            category,
+            join_url,
+        );
+    }
+    #[cfg(not(windows))]
+    Err("Unsupported platform".into())
+}
+
+#[tauri::command]
+fn update_calendar_event(
+    db: State<'_, Arc<Database>>,
+    id: String,
+    status: Option<String>,
+    date: Option<String>,
+) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        return calendar::update_local_event(&db, &id, status, date);
+    }
+    #[cfg(not(windows))]
+    Ok(())
+}
+
+#[tauri::command]
+fn delete_calendar_event(db: State<'_, Arc<Database>>, id: String) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        return calendar::delete_local_event(&db, &id);
+    }
+    #[cfg(not(windows))]
+    Ok(())
+}
+
+#[tauri::command]
+async fn import_calendar_ics(
+    db: State<'_, Arc<Database>>,
+    ics_text: String,
+    year: i32,
+    month: u32,
+) -> Result<CalendarMonthPayload, String> {
+    #[cfg(windows)]
+    {
+        let imported = calendar::import_ics_text(&db, &ics_text)?;
+        if imported == 0 {
+            return Err("No valid calendar events found in the ICS file".into());
+        }
+        return Ok(calendar::get_month_payload(&db, year, month.clamp(1, 12)).await);
+    }
+    #[cfg(not(windows))]
+    Err("Unsupported platform".into())
+}
+
+#[tauri::command]
+async fn set_calendar_ics_url(
+    db: State<'_, Arc<Database>>,
+    url: String,
+    year: i32,
+    month: u32,
+) -> Result<CalendarMonthPayload, String> {
+    #[cfg(windows)]
+    {
+        calendar::save_ics_url(&db, &url)?;
+        return Ok(calendar::get_month_payload(&db, year, month.clamp(1, 12)).await);
+    }
+    #[cfg(not(windows))]
+    Err("Unsupported platform".into())
+}
+
+#[tauri::command]
+async fn connect_gmail(
+    db: State<'_, Arc<Database>>,
+    client_id: String,
+    client_secret: Option<String>,
+) -> Result<GmailInboxPayload, String> {
+    #[cfg(windows)]
+    {
+        return gmail::connect_oauth_pkce(&db, client_id, client_secret).await;
+    }
+    #[cfg(not(windows))]
+    Err("Unsupported platform".into())
+}
+
+#[tauri::command]
+fn disconnect_gmail(db: State<'_, Arc<Database>>) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        return gmail::disconnect(&db);
+    }
+    #[cfg(not(windows))]
+    Ok(())
+}
+
+#[tauri::command]
+async fn get_gmail_inbox(
+    db: State<'_, Arc<Database>>,
+    tab: Option<String>,
+) -> Result<GmailInboxPayload, String> {
+    #[cfg(windows)]
+    {
+        return Ok(gmail::fetch_inbox(&db, tab.as_deref().unwrap_or("unread")).await);
+    }
+    #[cfg(not(windows))]
+    Err("Unsupported platform".into())
+}
+
+#[tauri::command]
+async fn mark_gmail_read(db: State<'_, Arc<Database>>, id: String) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        return gmail::mark_message_read(&db, &id).await;
+    }
+    #[cfg(not(windows))]
+    Ok(())
+}
+
+#[tauri::command]
+async fn get_social_counters(db: State<'_, Arc<Database>>) -> Result<SocialCountersPayload, String> {
+    #[cfg(windows)]
+    {
+        return Ok(social::get_social_payload(&db).await);
+    }
+    #[cfg(not(windows))]
+    Err("Unsupported platform".into())
+}
+
+#[tauri::command]
+async fn save_social_config(
+    db: State<'_, Arc<Database>>,
+    accounts: Vec<SocialAccountConfig>,
+    youtube_api_key: Option<String>,
+) -> Result<SocialCountersPayload, String> {
+    #[cfg(windows)]
+    {
+        social::save_social_settings(&db, accounts, youtube_api_key)?;
+        return Ok(social::get_social_payload(&db).await);
+    }
+    #[cfg(not(windows))]
+    Err("Unsupported platform".into())
+}
+
+#[tauri::command]
+async fn get_markets_snapshot(db: State<'_, Arc<Database>>) -> Result<MarketsPayload, String> {
+    #[cfg(windows)]
+    {
+        return Ok(markets::get_markets_payload(&db).await);
+    }
+    #[cfg(not(windows))]
+    Err("Unsupported platform".into())
+}
+
+#[tauri::command]
+async fn save_markets_watchlist(
+    db: State<'_, Arc<Database>>,
+    crypto_ids: Vec<String>,
+    stock_symbols: Vec<String>,
+) -> Result<MarketsPayload, String> {
+    #[cfg(windows)]
+    {
+        markets::save_watchlist(&db, crypto_ids, stock_symbols)?;
+        return Ok(markets::get_markets_payload(&db).await);
+    }
+    #[cfg(not(windows))]
+    Err("Unsupported platform".into())
+}
+
+#[tauri::command]
 async fn get_fx_rates(db: State<'_, Arc<Database>>) -> Result<CurrencyRatesPayload, String> {
     #[cfg(windows)]
     {
@@ -410,6 +625,102 @@ async fn search_weather_cities(query: String) -> Vec<WeatherCityOption> {
 }
 
 // --- Dock Geometry, AppBar & Hit-Test Guard ---
+
+#[tauri::command]
+async fn open_widget_gallery_window(app: AppHandle) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window("gallery") {
+        let _ = win.show();
+        let _ = win.set_focus();
+        return Ok(());
+    }
+
+    let win = tauri::WebviewWindowBuilder::new(
+        &app,
+        "gallery",
+        tauri::WebviewUrl::App("index.html".into()),
+    )
+    .title("AuraDock — Widget Gallery")
+    .inner_size(940.0, 660.0)
+    .min_inner_size(760.0, 520.0)
+    .center()
+    .resizable(true)
+    .decorations(true)
+    .transparent(true)
+    .build()
+    .map_err(|e| e.to_string())?;
+
+    let _ = win.set_focus();
+    Ok(())
+}
+
+#[tauri::command]
+async fn open_service_login_window(
+    app: AppHandle,
+    service: String,
+    url: String,
+    account_key: Option<String>,
+    account_label: Option<String>,
+) -> Result<(), String> {
+    let raw_key = account_key.unwrap_or_else(|| "default".to_string());
+    let clean_service: String = service
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect();
+    let clean_acct: String = raw_key
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+
+    let svc_part = if clean_service.is_empty() {
+        "service"
+    } else {
+        &clean_service
+    };
+    let acct_part = if clean_acct.is_empty() {
+        "default"
+    } else {
+        &clean_acct
+    };
+    let label = format!("login-{}-{}", svc_part, acct_part);
+
+    if let Some(win) = app.get_webview_window(&label) {
+        let _ = win.unminimize();
+        let _ = win.maximize();
+        let _ = win.show();
+        let _ = win.set_focus();
+        return Ok(());
+    }
+
+    let parsed = url.parse::<tauri::Url>().map_err(|e| e.to_string())?;
+    let clean_label = account_label.unwrap_or_default().trim().to_string();
+    let title = if !clean_label.is_empty() {
+        format!("{} — {}", service, clean_label)
+    } else {
+        service.clone()
+    };
+
+    let session_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| e.to_string())?
+        .join("sessions")
+        .join(format!("{}_{}", svc_part.to_lowercase(), acct_part.to_lowercase()));
+    let _ = std::fs::create_dir_all(&session_dir);
+
+    let win = tauri::WebviewWindowBuilder::new(&app, label, tauri::WebviewUrl::External(parsed))
+        .title(title)
+        .inner_size(1280.0, 820.0)
+        .center()
+        .resizable(true)
+        .decorations(true)
+        .data_directory(session_dir)
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let _ = win.maximize();
+    let _ = win.set_focus();
+    Ok(())
+}
 
 #[tauri::command]
 fn set_dock_overlay_open(open: bool) {
@@ -535,8 +846,14 @@ fn sync_header_geometry(
 }
 
 #[tauri::command]
+fn heartbeat_ping() {
+    win32::hang_guard::record_heartbeat();
+}
+
+#[tauri::command]
 fn mark_dock_ready(app: AppHandle) {
     FRONTEND_READY.store(true, Ordering::SeqCst);
+    win32::hang_guard::record_heartbeat();
     set_windows_taskbar_visible(false);
 
     if let Some(window) = app.get_webview_window("dock") {
@@ -1165,6 +1482,7 @@ pub fn run() {
 
             spawn_taskbar_watchdog();
             start_taskbar_guard();
+            win32::hang_guard::spawn_hang_guard();
 
             if let Some(window) = app.get_webview_window("dock") {
                 let _ = window.set_ignore_cursor_events(true);
@@ -1222,6 +1540,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             load_dock_state,
             save_dock_state,
+            load_kv_state,
+            save_kv_state,
             launch_app_target,
             get_running_apps,
             pick_executable_file,
@@ -1245,10 +1565,27 @@ pub fn run() {
             get_systray_items,
             click_systray_item,
             get_fx_rates,
+            connect_gmail,
+            disconnect_gmail,
+            get_gmail_inbox,
+            mark_gmail_read,
+            get_social_counters,
+            save_social_config,
+            get_markets_snapshot,
+            save_markets_watchlist,
+            get_calendar_events,
+            create_calendar_event,
+            update_calendar_event,
+            delete_calendar_event,
+            set_calendar_ics_url,
+            import_calendar_ics,
             get_weather,
             search_weather_cities,
             set_dock_overlay_open,
             set_header_overlay_open,
+            open_widget_gallery_window,
+            open_service_login_window,
+            heartbeat_ping,
             sync_header_island_rects,
             mark_dock_ready,
             mark_header_ready,

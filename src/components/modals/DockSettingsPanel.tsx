@@ -223,6 +223,7 @@ interface DockSettingsPanelProps {
 export const DockSettingsPanel: React.FC<DockSettingsPanelProps> = ({ onClose }) => {
   const settings = useDockStore((s) => s.settings);
   const updateSettings = useDockStore((s) => s.updateSettings);
+  const setActiveModal = useDockStore((s) => s.setActiveModal);
   const importDesktopApps = useDockStore((s) => s.importDesktopApps);
   const [desktopImportNote, setDesktopImportNote] = useState<string | null>(null);
 
@@ -433,7 +434,20 @@ export const DockSettingsPanel: React.FC<DockSettingsPanelProps> = ({ onClose })
           />
         </label>
 
-        <div className="flex flex-col gap-1 border-t border-[var(--divider-hairline)] pt-2">
+        <div className="flex flex-col gap-1.5 border-t border-[var(--divider-hairline)] pt-2">
+          <button
+            type="button"
+            onClick={() => {
+              onClose();
+              void invoke("open_widget_gallery_window").catch(() => {
+                setActiveModal("widgets");
+              });
+            }}
+            className="w-full cursor-pointer rounded-[9px] border border-[var(--border-hairline)] bg-white/8 py-1.5 text-[11px] font-medium text-[var(--text-primary)] transition-colors hover:bg-white/14"
+          >
+            Open Widget Gallery...
+          </button>
+
           <button
             type="button"
             onClick={async () => {

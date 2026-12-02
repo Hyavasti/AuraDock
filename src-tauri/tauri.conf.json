@@ -27,7 +27,7 @@
         "label": "header",
         "title": "AuraDock Header",
         "width": 960,
-        "height": 420,
+        "height": 560,
         "resizable": false,
         "decorations": false,
         "transparent": true,

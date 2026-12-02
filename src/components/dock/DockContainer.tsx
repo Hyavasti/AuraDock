@@ -135,8 +135,8 @@ export const DockContainer: React.FC = () => {
       ? Math.max(360, maxPillThickness + 340)
       : Math.max(420, maxPillLength);
     const heightLogical = isVertical
-      ? Math.max(460, maxPillLength)
-      : Math.max(460, maxPillThickness + 390);
+      ? Math.max(540, maxPillLength)
+      : Math.max(560, maxPillThickness + 470);
 
     void invoke("sync_dock_geometry", {
       widthLogical,

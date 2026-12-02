@@ -1,5 +1,6 @@
 pub mod appbar;
 pub mod desktop;
+pub mod hang_guard;
 pub mod icons;
 pub mod launcher;
 pub mod power;

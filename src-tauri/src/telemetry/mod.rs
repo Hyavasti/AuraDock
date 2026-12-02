@@ -1,8 +1,12 @@
+pub mod calendar;
 pub mod currency;
+pub mod gmail;
 pub mod hardware;
+pub mod markets;
 pub mod media;
 pub mod notifications;
 pub mod screentime;
+pub mod social;
 pub mod storage;
 pub mod systray;
 pub mod volume;
@@ -118,6 +122,104 @@ pub struct WeatherPayload {
     pub humidity: u32,
     pub wind_kmh: u32,
     pub is_cached: bool,
+}
+
+fn default_event_status() -> String {
+    "pending".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CalendarEventItem {
+    pub id: String,
+    pub title: String,
+    pub date: String,
+    pub start_time: String,
+    pub end_time: String,
+    pub category: String,
+    pub join_url: Option<String>,
+    pub source: String,
+    #[serde(default = "default_event_status")]
+    pub status: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CalendarMonthPayload {
+    pub year: i32,
+    pub month: u32,
+    pub ics_url: String,
+    pub events: Vec<CalendarEventItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SocialAccountConfig {
+    pub platform: String,
+    pub handle: String,
+    pub pinned: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SocialAccountItem {
+    pub platform: String,
+    pub handle: String,
+    pub followers: u64,
+    pub delta_24h: i64,
+    pub pinned: bool,
+    pub is_live: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SocialCountersPayload {
+    pub youtube_api_key_set: bool,
+    pub is_cached: bool,
+    pub accounts: Vec<SocialAccountItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MarketAssetItem {
+    pub symbol: String,
+    pub name: String,
+    pub kind: String,
+    pub price: f64,
+    pub change_pct: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MarketsPayload {
+    pub is_cached: bool,
+    pub crypto_ids: Vec<String>,
+    pub stock_symbols: Vec<String>,
+    pub items: Vec<MarketAssetItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GmailMessageItem {
+    pub id: String,
+    pub sender: String,
+    pub subject: String,
+    pub snippet: String,
+    pub date: String,
+    pub is_unread: bool,
+    pub is_starred: bool,
+    pub open_url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct GmailInboxPayload {
+    pub connected: bool,
+    pub email: String,
+    pub unread_count: u32,
+    pub is_cached: bool,
+    pub tab: String,
+    pub messages: Vec<GmailMessageItem>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

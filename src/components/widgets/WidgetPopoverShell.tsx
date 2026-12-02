@@ -9,6 +9,7 @@ interface WidgetPopoverShellProps {
   subtitle?: string;
   widthClass?: string;
   align?: 'left' | 'center' | 'right';
+  allowOverflow?: boolean;
   children: React.ReactNode;
 }
 
@@ -18,6 +19,7 @@ export const WidgetPopoverShell: React.FC<WidgetPopoverShellProps> = ({
   subtitle,
   widthClass = 'w-72',
   align,
+  allowOverflow = false,
   children,
 }) => {
   const position = useDockStore((s) => s.settings.position);
@@ -102,11 +104,13 @@ export const WidgetPopoverShell: React.FC<WidgetPopoverShellProps> = ({
           onMouseDown={(e) => e.stopPropagation()}
           onClick={(e) => e.stopPropagation()}
           style={{
-            background: 'var(--surface-popover, oklch(0.15 0.012 250 / 0.94))',
-            borderColor: 'var(--border-hairline-strong, oklch(1 0 0 / 0.12))',
-            color: 'var(--text-primary, oklch(0.96 0.006 250))',
+            background: 'oklch(0.16 0.015 250 / 0.24)',
+            borderColor: 'oklch(1 0 0 / 0.18)',
+            color: 'oklch(0.98 0.004 250)',
           }}
-          className={`absolute ${placementClass} ${widthClass} rounded-2xl border backdrop-blur-2xl shadow-2xl overflow-hidden z-50 select-none`}
+          className={`absolute ${placementClass} ${widthClass} rounded-2xl border backdrop-blur-2xl shadow-2xl [text-shadow:0_1px_2px_oklch(0.05_0.01_250_/_0.85)] ${
+            allowOverflow ? 'overflow-visible' : 'overflow-hidden'
+          } z-50 select-none`}
         >
           <div
             style={{ borderColor: 'var(--divider-hairline, oklch(1 0 0 / 0.08))' }}
