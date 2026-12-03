@@ -58,6 +58,97 @@ fn describe_wmo_code(code: u32) -> (&'static str, &'static str) {
     }
 }
 
+#[derive(Deserialize)]
+struct NominatimResult {
+    lat: String,
+    lon: String,
+    display_name: Option<String>,
+    name: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct PsgcCity {
+    name: String,
+    #[serde(rename = "isCity")]
+    is_city: Option<bool>,
+}
+
+static PSGC_CITIES_CACHE: std::sync::OnceLock<tokio::sync::Mutex<Vec<PsgcCity>>> =
+    std::sync::OnceLock::new();
+
+fn psgc_cache() -> &'static tokio::sync::Mutex<Vec<PsgcCity>> {
+    PSGC_CITIES_CACHE.get_or_init(|| tokio::sync::Mutex::new(Vec::new()))
+}
+
+async fn get_psgc_cities(client: &reqwest::Client) -> Vec<PsgcCity> {
+    {
+        let guard = psgc_cache().lock().await;
+        if !guard.is_empty() {
+            return guard.clone();
+        }
+    }
+
+    let Ok(resp) = client
+        .get("https://psgc.gitlab.io/api/cities-municipalities.json")
+        .send()
+        .await
+    else {
+        return Vec::new();
+    };
+
+    let Ok(list) = resp.json::<Vec<PsgcCity>>().await else {
+        return Vec::new();
+    };
+
+    let mut guard = psgc_cache().lock().await;
+    *guard = list.clone();
+    list
+}
+
+async fn geocode_nominatim(client: &reqwest::Client, query: &str) -> Vec<WeatherCityOption> {
+    let Ok(resp) = client
+        .get("https://nominatim.openstreetmap.org/search")
+        .header("User-Agent", "AuraDock/0.2 (Windows Desktop Shell)")
+        .query(&[("q", query), ("format", "json"), ("limit", "5")])
+        .send()
+        .await
+    else {
+        return Vec::new();
+    };
+
+    let Ok(items) = resp.json::<Vec<NominatimResult>>().await else {
+        return Vec::new();
+    };
+
+    items
+        .into_iter()
+        .filter_map(|item| {
+            let lat = item.lat.parse::<f64>().ok()?;
+            let lon = item.lon.parse::<f64>().ok()?;
+            let display = item.display_name.unwrap_or_default();
+            let parts: Vec<&str> = display.split(',').map(|s| s.trim()).collect();
+            let name = item
+                .name
+                .filter(|n| !n.is_empty())
+                .or_else(|| parts.first().map(|s| (*s).to_string()))
+                .unwrap_or_else(|| query.to_string());
+            let country = parts.last().map(|s| (*s).to_string()).unwrap_or_default();
+            let admin1 = parts
+                .get(1)
+                .filter(|s| **s != country)
+                .map(|s| (*s).to_string())
+                .unwrap_or_default();
+            Some(WeatherCityOption {
+                name,
+                country,
+                admin1,
+                latitude: lat,
+                longitude: lon,
+            })
+        })
+        .collect()
+}
+
 pub async fn search_cities(query: &str) -> Vec<WeatherCityOption> {
     let trimmed = query.trim();
     if trimmed.is_empty() {
@@ -65,13 +156,15 @@ pub async fn search_cities(query: &str) -> Vec<WeatherCityOption> {
     }
 
     let Ok(client) = reqwest::Client::builder()
-        .timeout(Duration::from_secs(6))
+        .timeout(Duration::from_secs(7))
         .build()
     else {
         return Vec::new();
     };
 
-    let Ok(resp) = client
+    let mut results: Vec<WeatherCityOption> = Vec::new();
+
+    if let Ok(resp) = client
         .get("https://geocoding-api.open-meteo.com/v1/search")
         .query(&[
             ("name", trimmed),
@@ -81,26 +174,57 @@ pub async fn search_cities(query: &str) -> Vec<WeatherCityOption> {
         ])
         .send()
         .await
-    else {
-        return Vec::new();
-    };
+    {
+        if let Ok(parsed) = resp.json::<GeocodingResp>().await {
+            for r in parsed.results.unwrap_or_default() {
+                results.push(WeatherCityOption {
+                    name: r.name,
+                    country: r.country.unwrap_or_default(),
+                    admin1: r.admin1.unwrap_or_default(),
+                    latitude: r.latitude,
+                    longitude: r.longitude,
+                });
+            }
+        }
+    }
 
-    let Ok(parsed) = resp.json::<GeocodingResp>().await else {
-        return Vec::new();
-    };
+    // PSGC (Philippine Standard Geographic Code) matching + Nominatim coordinate resolution
+    if results.is_empty() {
+        let q_lower = trimmed.to_lowercase();
+        let psgc = get_psgc_cities(&client).await;
+        let matched: Vec<PsgcCity> = psgc
+            .into_iter()
+            .filter(|c| c.name.to_lowercase().contains(&q_lower))
+            .take(3)
+            .collect();
 
-    parsed
-        .results
-        .unwrap_or_default()
-        .into_iter()
-        .map(|r| WeatherCityOption {
-            name: r.name,
-            country: r.country.unwrap_or_default(),
-            admin1: r.admin1.unwrap_or_default(),
-            latitude: r.latitude,
-            longitude: r.longitude,
-        })
-        .collect()
+        for place in matched {
+            let clean_name = place
+                .name
+                .strip_prefix("City of ")
+                .unwrap_or(&place.name)
+                .to_string();
+            let query_ph = format!("{}, Philippines", clean_name);
+            let nom = geocode_nominatim(&client, &query_ph).await;
+            if let Some(mut first) = nom.into_iter().next() {
+                first.name = clean_name;
+                if first.country.is_empty() {
+                    first.country = "Philippines".to_string();
+                }
+                if first.admin1.is_empty() && place.is_city.unwrap_or(false) {
+                    first.admin1 = "PSGC City".to_string();
+                }
+                results.push(first);
+            }
+        }
+    }
+
+    // General Nominatim fallback for any query that Open-Meteo & PSGC didn't catch
+    if results.is_empty() {
+        results = geocode_nominatim(&client, trimmed).await;
+    }
+
+    results
 }
 
 pub async fn fetch_weather(

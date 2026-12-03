@@ -7,12 +7,14 @@ import {
   CloudSun,
   Droplets,
   MapPin,
+  Pin,
   RefreshCw,
   Search,
   Sun,
   Wind,
 } from 'lucide-react';
 import { useTelemetryStore } from '../../store/useTelemetryStore';
+import { useDesktopWidgetsStore } from '../../store/useDesktopWidgetsStore';
 import type { WeatherCityOption } from '../../types/telemetry';
 import { WidgetPopoverShell } from './WidgetPopoverShell';
 
@@ -40,20 +42,28 @@ function getWeatherIcon(kind: string) {
 export const WeatherWidget: React.FC<WeatherWidgetProps> = ({ isVertical = false }) => {
   const { weather, activePopover, setActivePopover, refreshWeather, searchWeatherCities } =
     useTelemetryStore();
+  const pinWidgetToDesktop = useDesktopWidgetsStore((s) => s.pinWidgetToDesktop);
   const isOpen = activePopover === 'weather';
   const Icon = getWeatherIcon(weather.iconKind);
 
   const [cityQuery, setCityQuery] = useState('');
   const [cityResults, setCityResults] = useState<WeatherCityOption[]>([]);
   const [searching, setSearching] = useState(false);
+  const [searchedEmpty, setSearchedEmpty] = useState(false);
 
   const handleSearch = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!cityQuery.trim()) return;
     setSearching(true);
+    setSearchedEmpty(false);
     try {
       const results = await searchWeatherCities(cityQuery);
       setCityResults(results);
+      if (results.length > 0) {
+        await refreshWeather(results[0]);
+      } else {
+        setSearchedEmpty(true);
+      }
     } finally {
       setSearching(false);
     }
@@ -62,6 +72,7 @@ export const WeatherWidget: React.FC<WeatherWidgetProps> = ({ isVertical = false
   const handleSelectCity = async (city: WeatherCityOption) => {
     setCityResults([]);
     setCityQuery('');
+    setSearchedEmpty(false);
     await refreshWeather(city);
   };
 
@@ -100,14 +111,24 @@ export const WeatherWidget: React.FC<WeatherWidgetProps> = ({ isVertical = false
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => void refreshWeather()}
-            title="Refresh weather"
-            className="cursor-pointer rounded-lg p-1.5 text-white/60 transition-colors hover:bg-white/10 hover:text-white"
-          >
-            <RefreshCw className="h-3.5 w-3.5" />
-          </button>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => void pinWidgetToDesktop('weather', 'expanded')}
+              title="Pin Weather to Desktop Wallpaper"
+              className="cursor-pointer rounded-lg p-1.5 text-white/60 transition-colors hover:bg-white/10 hover:text-[var(--accent-active)]"
+            >
+              <Pin className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => void refreshWeather()}
+              title="Refresh weather"
+              className="cursor-pointer rounded-lg p-1.5 text-white/60 transition-colors hover:bg-white/10 hover:text-white"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+            </button>
+          </div>
         </div>
 
         <div className="mt-3 grid grid-cols-2 gap-2 border-t border-white/8 pt-2.5 text-[11px]">
@@ -149,6 +170,12 @@ export const WeatherWidget: React.FC<WeatherWidgetProps> = ({ isVertical = false
               <Search className="h-3.5 w-3.5" />
             </button>
           </div>
+
+          {searchedEmpty && !searching && (
+            <div className="mt-1.5 px-1 text-[10.5px] text-amber-200/80">
+              No matching city found. Try another spelling.
+            </div>
+          )}
 
           {cityResults.length > 0 && (
             <div className="mt-1.5 max-h-32 space-y-1 overflow-y-auto">

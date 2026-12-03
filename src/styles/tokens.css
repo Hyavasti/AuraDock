@@ -43,13 +43,12 @@ body,
   height: 100%;
   overflow: hidden;
   background: transparent;
-  font-family: "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
+  font-family: var(--font-ui, "Geist", -apple-system, BlinkMacSystemFont, sans-serif);
   color: var(--text-primary);
   -webkit-font-smoothing: antialiased;
 }
 
 .tabular-nums {
-  font-family: "Geist Mono", monospace;
   font-variant-numeric: tabular-nums;
 }
 

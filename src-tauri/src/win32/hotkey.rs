@@ -56,6 +56,63 @@ pub fn hide_command_window(app: &AppHandle) {
     }
 }
 
+pub fn toggle_launchpad_window(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window("launchpad") {
+        let is_vis = win.is_visible().unwrap_or(false);
+        if is_vis {
+            let _ = win.hide();
+        } else {
+            let _ = win.show();
+            let _ = win.set_focus();
+            let _ = app.emit("launchpad-opened", ());
+        }
+        return;
+    }
+
+    let (mon_x, mon_y, mon_w, mon_h) = app
+        .primary_monitor()
+        .ok()
+        .flatten()
+        .map(|m| {
+            let s = m.scale_factor();
+            let p = m.position();
+            (
+                p.x as f64 / s,
+                p.y as f64 / s,
+                m.size().width as f64 / s,
+                m.size().height as f64 / s,
+            )
+        })
+        .unwrap_or((0.0, 0.0, 1920.0, 1080.0));
+
+    if let Ok(win) = tauri::WebviewWindowBuilder::new(
+        app,
+        "launchpad",
+        tauri::WebviewUrl::App("index.html".into()),
+    )
+    .title("AuraDock Launchpad")
+    .position(mon_x, mon_y)
+    .inner_size(mon_w, mon_h)
+    .transparent(true)
+    .background_color(tauri::window::Color(0, 0, 0, 0))
+    .resizable(false)
+    .decorations(false)
+    .shadow(false)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .build()
+    {
+        let _ = win.set_focus();
+        let _ = app.emit("launchpad-opened", ());
+    }
+}
+
+pub fn hide_launchpad_window(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window("launchpad") {
+        let _ = win.hide();
+    }
+}
+
 pub fn toggle_command_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("command") {
         let is_vis = window.is_visible().unwrap_or(false);
@@ -76,11 +133,12 @@ pub fn spawn_global_hotkey(app: AppHandle) {
     std::thread::spawn(move || {
         use windows::Win32::Foundation::HWND;
         use windows::Win32::UI::Input::KeyboardAndMouse::{
-            RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_NOREPEAT, VK_SPACE,
+            RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_NOREPEAT, VK_F4, VK_SPACE,
         };
         use windows::Win32::UI::WindowsAndMessaging::{GetMessageW, MSG, WM_HOTKEY};
 
-        const HOTKEY_ID: i32 = 0x4144; // "AD"
+        const HOTKEY_ID: i32 = 0x4144; // "AD" (Alt+Space)
+        const LAUNCHPAD_HOTKEY_ID: i32 = 0x4C50; // "LP" (F4)
         let registered = unsafe {
             RegisterHotKey(
                 HWND::default(),
@@ -89,21 +147,33 @@ pub fn spawn_global_hotkey(app: AppHandle) {
                 VK_SPACE.0 as u32,
             )
         };
+        let _ = unsafe {
+            RegisterHotKey(
+                HWND::default(),
+                LAUNCHPAD_HOTKEY_ID,
+                MOD_NOREPEAT,
+                VK_F4.0 as u32,
+            )
+        };
 
         if registered.is_err() {
             eprintln!("AuraDock: Alt+Space global hotkey already in use by another app.");
-            HOTKEY_RUNNING.store(false, Ordering::SeqCst);
-            return;
         }
 
         let mut msg = MSG::default();
         while unsafe { GetMessageW(&mut msg, HWND::default(), 0, 0).as_bool() } {
-            if msg.message == WM_HOTKEY && msg.wParam.0 as i32 == HOTKEY_ID {
-                toggle_command_window(&app);
+            if msg.message == WM_HOTKEY {
+                let id = msg.wParam.0 as i32;
+                if id == HOTKEY_ID {
+                    toggle_command_window(&app);
+                } else if id == LAUNCHPAD_HOTKEY_ID {
+                    toggle_launchpad_window(&app);
+                }
             }
         }
 
         let _ = unsafe { UnregisterHotKey(HWND::default(), HOTKEY_ID) };
+        let _ = unsafe { UnregisterHotKey(HWND::default(), LAUNCHPAD_HOTKEY_ID) };
         HOTKEY_RUNNING.store(false, Ordering::SeqCst);
     });
 }

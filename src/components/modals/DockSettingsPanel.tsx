@@ -444,6 +444,18 @@ export const DockSettingsPanel: React.FC<DockSettingsPanelProps> = ({ onClose })
         />
 
         <div className="flex flex-col gap-1.5 border-t border-[var(--divider-hairline)] pt-2">
+          <label className="flex cursor-pointer items-center justify-between rounded-[9px] border border-[var(--border-hairline)] bg-white/5 px-2.5 py-1.5 text-[11px] font-medium text-[var(--text-primary)]">
+            <span>Reserve Top Menu Space (30px)</span>
+            <input
+              type="checkbox"
+              checked={Boolean(settings.reserveTopMenuSpace)}
+              onChange={(e) =>
+                updateSettings({ reserveTopMenuSpace: e.target.checked })
+              }
+              className="h-3.5 w-3.5 cursor-pointer accent-[var(--accent-active)]"
+            />
+          </label>
+
           <button
             type="button"
             onClick={() => {

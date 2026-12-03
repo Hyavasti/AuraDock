@@ -7,10 +7,13 @@ import {
   Bell,
   Calendar,
   Check,
+  Clock,
   CloudSun,
   Coins,
   Disc3,
   HardDrive,
+  Image,
+  Layers,
   LayoutGrid,
   Palette,
   Plus,
@@ -18,6 +21,7 @@ import {
   Search,
   SlidersHorizontal,
   TrendingUp,
+  Type,
   Volume2,
   X,
 } from "lucide-react";
@@ -32,7 +36,11 @@ import {
 } from "../../types/widgets";
 import { useWidgetStore } from "../../store/useWidgetStore";
 import { useTelemetryStore } from "../../store/useTelemetryStore";
-import { AppearanceSettingsTab } from "./AppearanceSettingsTab";
+import { ColorsSettingsTab } from "./ColorsSettingsTab";
+import { FontsSettingsTab } from "./FontsSettingsTab";
+import { ClocksSettingsTab } from "./ClocksSettingsTab";
+import { WallpaperSettingsTab } from "./WallpaperSettingsTab";
+import { DesktopWidgetsTab } from "./DesktopWidgetsTab";
 import {
   FacebookIcon,
   GmailIcon,
@@ -86,7 +94,6 @@ export const WidgetGalleryModal: React.FC<WidgetGalleryModalProps> = ({
 }) => {
   const widgets = useWidgetStore((s) => s.widgets);
   const toggleWidget = useWidgetStore((s) => s.toggleWidget);
-  const setWidgetSize = useWidgetStore((s) => s.setWidgetSize);
   const moveWidget = useWidgetStore((s) => s.moveWidget);
 
   const weather = useTelemetryStore((s) => s.weather);
@@ -98,12 +105,9 @@ export const WidgetGalleryModal: React.FC<WidgetGalleryModalProps> = ({
   const notifications = useTelemetryStore((s) => s.notifications);
 
   const [selectedCategory, setSelectedCategory] = useState<
-    "All" | "Settings" | WidgetCategory
+    "All" | "Colors" | "Fonts" | "Clocks" | "Wallpaper" | "DesktopWidgets" | WidgetCategory
   >("All");
   const [searchQuery, setSearchQuery] = useState("");
-  const [previewSizes, setPreviewSizes] = useState<
-    Partial<Record<WidgetCatalogId, WidgetSize>>
-  >({});
 
   const activeCount = useMemo(
     () => widgets.filter((w) => w.enabled).length,
@@ -111,7 +115,15 @@ export const WidgetGalleryModal: React.FC<WidgetGalleryModalProps> = ({
   );
 
   const filteredCatalog = useMemo(() => {
-    if (selectedCategory === "Settings") return [];
+    if (
+      selectedCategory === "Colors" ||
+      selectedCategory === "Fonts" ||
+      selectedCategory === "Clocks" ||
+      selectedCategory === "Wallpaper" ||
+      selectedCategory === "DesktopWidgets"
+    ) {
+      return [];
+    }
     const q = searchQuery.trim().toLowerCase();
     return WIDGET_CATALOG.filter((item) => {
       const matchesCat =
@@ -340,9 +352,9 @@ export const WidgetGalleryModal: React.FC<WidgetGalleryModalProps> = ({
 
                 <button
                   type="button"
-                  onClick={() => setSelectedCategory("Settings")}
+                  onClick={() => setSelectedCategory("Colors")}
                   style={
-                    selectedCategory === "Settings"
+                    selectedCategory === "Colors"
                       ? {
                           background: "oklch(0.24 0.02 250 / 0.72)",
                           borderColor: "oklch(1 0 0 / 0.2)",
@@ -350,20 +362,112 @@ export const WidgetGalleryModal: React.FC<WidgetGalleryModalProps> = ({
                       : undefined
                   }
                   className={`flex cursor-pointer items-center gap-2 rounded-[10px] border border-transparent px-2.5 py-1.5 text-left text-[11px] font-medium transition-colors ${
-                    selectedCategory === "Settings"
+                    selectedCategory === "Colors"
                       ? "text-white"
                       : "text-white/85 hover:bg-white/12 hover:text-white"
                   }`}
                 >
                   <Palette className="h-3.5 w-3.5 text-[var(--accent-active)]" />
-                  <span>Appearance</span>
+                  <span>Colors & Glass</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setSelectedCategory("Fonts")}
+                  style={
+                    selectedCategory === "Fonts"
+                      ? {
+                          background: "oklch(0.24 0.02 250 / 0.72)",
+                          borderColor: "oklch(1 0 0 / 0.2)",
+                        }
+                      : undefined
+                  }
+                  className={`flex cursor-pointer items-center gap-2 rounded-[10px] border border-transparent px-2.5 py-1.5 text-left text-[11px] font-medium transition-colors ${
+                    selectedCategory === "Fonts"
+                      ? "text-white"
+                      : "text-white/85 hover:bg-white/12 hover:text-white"
+                  }`}
+                >
+                  <Type className="h-3.5 w-3.5 text-violet-300" />
+                  <span>Fonts</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setSelectedCategory("Clocks")}
+                  style={
+                    selectedCategory === "Clocks"
+                      ? {
+                          background: "oklch(0.24 0.02 250 / 0.72)",
+                          borderColor: "oklch(1 0 0 / 0.2)",
+                        }
+                      : undefined
+                  }
+                  className={`flex cursor-pointer items-center gap-2 rounded-[10px] border border-transparent px-2.5 py-1.5 text-left text-[11px] font-medium transition-colors ${
+                    selectedCategory === "Clocks"
+                      ? "text-white"
+                      : "text-white/85 hover:bg-white/12 hover:text-white"
+                  }`}
+                >
+                  <Clock className="h-3.5 w-3.5 text-sky-300" />
+                  <span>Clocks</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setSelectedCategory("Wallpaper")}
+                  style={
+                    selectedCategory === "Wallpaper"
+                      ? {
+                          background: "oklch(0.24 0.02 250 / 0.72)",
+                          borderColor: "oklch(1 0 0 / 0.2)",
+                        }
+                      : undefined
+                  }
+                  className={`flex cursor-pointer items-center gap-2 rounded-[10px] border border-transparent px-2.5 py-1.5 text-left text-[11px] font-medium transition-colors ${
+                    selectedCategory === "Wallpaper"
+                      ? "text-white"
+                      : "text-white/85 hover:bg-white/12 hover:text-white"
+                  }`}
+                >
+                  <Image className="h-3.5 w-3.5 text-amber-300" />
+                  <span>Wallpaper</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setSelectedCategory("DesktopWidgets")}
+                  style={
+                    selectedCategory === "DesktopWidgets"
+                      ? {
+                          background: "oklch(0.24 0.02 250 / 0.72)",
+                          borderColor: "oklch(1 0 0 / 0.2)",
+                        }
+                      : undefined
+                  }
+                  className={`flex cursor-pointer items-center gap-2 rounded-[10px] border border-transparent px-2.5 py-1.5 text-left text-[11px] font-medium transition-colors ${
+                    selectedCategory === "DesktopWidgets"
+                      ? "text-white"
+                      : "text-white/85 hover:bg-white/12 hover:text-white"
+                  }`}
+                >
+                  <Layers className="h-3.5 w-3.5 text-emerald-300" />
+                  <span>Desktop Widgets</span>
                 </button>
               </aside>
 
-              {/* Widget Cards or Appearance Settings */}
+              {/* Widget Cards or Customization Tabs */}
               <div className="flex-1 overflow-y-auto p-4">
-                {selectedCategory === "Settings" ? (
-                  <AppearanceSettingsTab />
+                {selectedCategory === "Colors" ? (
+                  <ColorsSettingsTab />
+                ) : selectedCategory === "Fonts" ? (
+                  <FontsSettingsTab />
+                ) : selectedCategory === "Clocks" ? (
+                  <ClocksSettingsTab />
+                ) : selectedCategory === "Wallpaper" ? (
+                  <WallpaperSettingsTab />
+                ) : selectedCategory === "DesktopWidgets" ? (
+                  <DesktopWidgetsTab />
                 ) : filteredCatalog.length === 0 ? (
                   <div className="flex h-full items-center justify-center text-xs text-[var(--text-muted)]">
                     No widgets match "{searchQuery}".
@@ -377,9 +481,7 @@ export const WidgetGalleryModal: React.FC<WidgetGalleryModalProps> = ({
                     {filteredCatalog.map((entry) => {
                       const config = widgets.find((w) => w.id === entry.id);
                       const isEnabled = config?.enabled ?? false;
-                      const activeSize =
-                        previewSizes[entry.id] ?? config?.size ?? entry.defaultSize;
-                      const preview = getLivePreview(entry, activeSize);
+                      const preview = getLivePreview(entry, "compact");
                       const Icon = WIDGET_ICON_MAP[entry.id];
 
                       return (
@@ -470,57 +572,27 @@ export const WidgetGalleryModal: React.FC<WidgetGalleryModalProps> = ({
                               )}
                             </div>
 
-                            {/* Size Selector + Position Reorder */}
-                            <div className="mt-2 flex items-center justify-between gap-1">
-                              <div className="flex items-center gap-1">
-                                {entry.supportedSizes.map((sz) => {
-                                  const selected = activeSize === sz;
-                                  return (
-                                    <button
-                                      key={sz}
-                                      type="button"
-                                      onClick={() => {
-                                        setPreviewSizes((prev) => ({
-                                          ...prev,
-                                          [entry.id]: sz,
-                                        }));
-                                        if (isEnabled) {
-                                          void setWidgetSize(entry.id, sz);
-                                        }
-                                      }}
-                                      className={`cursor-pointer rounded-[6px] px-1.5 py-0.5 text-[9.5px] font-medium capitalize transition-colors ${
-                                        selected
-                                          ? "bg-[var(--accent-active)] text-[oklch(0.14_0.02_250)]"
-                                          : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                                      }`}
-                                    >
-                                      {sz}
-                                    </button>
-                                  );
-                                })}
+                            {/* Position Reorder */}
+                            {isEnabled && config?.target === "services" && (
+                              <div className="mt-2 flex items-center justify-end gap-0.5">
+                                <button
+                                  type="button"
+                                  title="Move earlier in island"
+                                  onClick={() => void moveWidget(entry.id, -1)}
+                                  className="cursor-pointer rounded p-0.5 text-[var(--text-secondary)] hover:bg-white/10 hover:text-[var(--text-primary)]"
+                                >
+                                  <ArrowLeft className="h-3 w-3" />
+                                </button>
+                                <button
+                                  type="button"
+                                  title="Move later in island"
+                                  onClick={() => void moveWidget(entry.id, 1)}
+                                  className="cursor-pointer rounded p-0.5 text-[var(--text-secondary)] hover:bg-white/10 hover:text-[var(--text-primary)]"
+                                >
+                                  <ArrowRight className="h-3 w-3" />
+                                </button>
                               </div>
-
-                              {isEnabled && config?.target === "services" && (
-                                <div className="flex items-center gap-0.5">
-                                  <button
-                                    type="button"
-                                    title="Move earlier in island"
-                                    onClick={() => void moveWidget(entry.id, -1)}
-                                    className="cursor-pointer rounded p-0.5 text-[var(--text-secondary)] hover:bg-white/10 hover:text-[var(--text-primary)]"
-                                  >
-                                    <ArrowLeft className="h-3 w-3" />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    title="Move later in island"
-                                    onClick={() => void moveWidget(entry.id, 1)}
-                                    className="cursor-pointer rounded p-0.5 text-[var(--text-secondary)] hover:bg-white/10 hover:text-[var(--text-primary)]"
-                                  >
-                                    <ArrowRight className="h-3 w-3" />
-                                  </button>
-                                </div>
-                              )}
-                            </div>
+                            )}
                           </div>
                         </div>
                       );

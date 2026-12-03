@@ -134,6 +134,11 @@ async fn set_live_wallpaper(app: AppHandle, active: bool, source: String) -> Res
 }
 
 #[tauri::command]
+async fn sync_wallpaper_canvas(app: AppHandle, has_widgets: bool) -> Result<(), String> {
+    win32::wallpaper::sync_wallpaper_canvas(&app, has_widgets).await
+}
+
+#[tauri::command]
 fn open_file_location(target: String) -> Result<(), String> {
     #[cfg(windows)]
     {
@@ -731,8 +736,9 @@ async fn open_widget_gallery_window(app: AppHandle) -> Result<(), String> {
     .min_inner_size(760.0, 520.0)
     .center()
     .resizable(true)
-    .decorations(true)
+    .decorations(false)
     .transparent(true)
+    .shadow(false)
     .build()
     .map_err(|e| e.to_string())?;
 
@@ -838,6 +844,23 @@ async fn open_service_login_window(
 
     let win = builder.build().map_err(|e| e.to_string())?;
 
+    #[cfg(windows)]
+    if let Ok(raw_hwnd) = win.hwnd() {
+        use windows::Win32::{
+            Foundation::HWND,
+            Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE},
+        };
+        let dark: i32 = 1;
+        unsafe {
+            let _ = DwmSetWindowAttribute(
+                HWND(raw_hwnd.0 as *mut _),
+                DWMWA_USE_IMMERSIVE_DARK_MODE,
+                &dark as *const i32 as *const _,
+                std::mem::size_of::<i32>() as u32,
+            );
+        }
+    }
+
     let _ = win.maximize();
     let _ = win.set_focus();
     Ok(())
@@ -848,9 +871,24 @@ fn set_dock_overlay_open(open: bool) {
     OVERLAY_OPEN.store(open, Ordering::SeqCst);
 }
 
+static CONTROLS_OVERLAY_OPEN: AtomicBool = AtomicBool::new(false);
+static TOP_APPBAR_RESERVED: AtomicBool = AtomicBool::new(true);
+
 #[tauri::command]
 fn set_header_overlay_open(open: bool) {
     HEADER_OVERLAY_OPEN.store(open, Ordering::SeqCst);
+}
+
+#[tauri::command]
+fn set_controls_overlay_open(open: bool) {
+    CONTROLS_OVERLAY_OPEN.store(open, Ordering::SeqCst);
+}
+
+static WALLPAPER_WIDGET_RECTS: std::sync::OnceLock<std::sync::Mutex<Vec<[f64; 4]>>> =
+    std::sync::OnceLock::new();
+
+fn wallpaper_widget_rects() -> &'static std::sync::Mutex<Vec<[f64; 4]>> {
+    WALLPAPER_WIDGET_RECTS.get_or_init(|| std::sync::Mutex::new(Vec::new()))
 }
 
 #[tauri::command]
@@ -860,9 +898,102 @@ fn sync_header_island_rects(rects: Vec<[f64; 4]>) {
     }
 }
 
+static WALLPAPER_DRAGGING: AtomicBool = AtomicBool::new(false);
+
+#[tauri::command]
+fn set_wallpaper_dragging(dragging: bool) {
+    WALLPAPER_DRAGGING.store(dragging, Ordering::SeqCst);
+}
+
+#[tauri::command]
+fn sync_wallpaper_widget_rects(rects: Vec<[f64; 4]>) {
+    if let Ok(mut guard) = wallpaper_widget_rects().lock() {
+        *guard = rects;
+    }
+}
+
 #[tauri::command]
 fn open_windows_start_menu() -> Result<(), String> {
     win32::power::open_windows_start_menu()
+}
+
+#[tauri::command]
+fn get_active_app() -> win32::active_app::ActiveAppInfo {
+    win32::active_app::get_active_app()
+}
+
+#[tauri::command]
+fn send_app_menu_shortcut(action: String) -> Result<(), String> {
+    win32::active_app::send_app_menu_shortcut(&action)
+}
+
+#[tauri::command]
+fn list_open_windows() -> Vec<win32::window_list::OpenWindowItem> {
+    win32::window_list::list_open_windows()
+}
+
+#[tauri::command]
+fn focus_or_restore_window(hwnd: isize) -> Result<(), String> {
+    win32::window_list::focus_or_restore_window(hwnd)
+}
+
+#[tauri::command]
+fn minimize_window(hwnd: isize) -> Result<(), String> {
+    win32::window_list::minimize_window(hwnd)
+}
+
+#[tauri::command]
+fn get_recycle_bin_status() -> win32::recycle_bin::RecycleBinStatus {
+    win32::recycle_bin::get_recycle_bin_status()
+}
+
+#[tauri::command]
+fn open_recycle_bin() -> Result<(), String> {
+    win32::recycle_bin::open_recycle_bin()
+}
+
+#[tauri::command]
+fn empty_recycle_bin() -> Result<(), String> {
+    win32::recycle_bin::empty_recycle_bin()
+}
+
+#[tauri::command]
+async fn get_installed_apps(
+    db: State<'_, Arc<Database>>,
+    force_refresh: Option<bool>,
+) -> Result<Vec<win32::app_catalog::InstalledAppEntry>, String> {
+    let db_clone = db.inner().clone();
+    let refresh = force_refresh.unwrap_or(false);
+    tokio::task::spawn_blocking(move || win32::app_catalog::get_installed_apps(&db_clone, refresh))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn toggle_launchpad(app: AppHandle) {
+    win32::hotkey::toggle_launchpad_window(&app);
+}
+
+#[tauri::command]
+fn hide_launchpad(app: AppHandle) {
+    win32::hotkey::hide_launchpad_window(&app);
+}
+
+#[tauri::command]
+fn update_top_appbar_reservation(app: AppHandle, reserve: bool) {
+    TOP_APPBAR_RESERVED.store(reserve, Ordering::SeqCst);
+    if let Some(header) = app.get_webview_window("header") {
+        if let Ok(raw_hwnd) = header.hwnd() {
+            let scale = header.scale_factor().unwrap_or(1.0);
+            let thickness = (30.0 * scale).round() as i32;
+            win32::appbar::register_or_update_appbar(
+                raw_hwnd.0 as isize,
+                thickness,
+                "top",
+                reserve,
+            );
+        }
+    }
 }
 
 #[tauri::command]
@@ -1012,6 +1143,15 @@ fn mark_header_ready(app: AppHandle) {
                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW,
                 );
             }
+            let scale = window.scale_factor().unwrap_or(1.0);
+            let thickness = (30.0 * scale).round() as i32;
+            TOP_APPBAR_RESERVED.store(true, Ordering::SeqCst);
+            win32::appbar::register_or_update_appbar(
+                raw_hwnd.0 as isize,
+                thickness,
+                "top",
+                true,
+            );
         }
     }
 }
@@ -1049,15 +1189,15 @@ fn sync_header_geometry(
     let screen_size = monitor.size();
     let screen_pos = monitor.position();
 
-    let max_logical_w = (screen_size.width as f64 / scale) - 16.0;
-    let max_logical_h = (screen_size.height as f64 / scale) - 16.0;
+    let max_logical_w = screen_size.width as f64 / scale;
+    let max_logical_h = screen_size.height as f64 / scale;
 
     let clamped_w = width_logical.min(max_logical_w).max(360.0);
     let clamped_h = height_logical.min(max_logical_h).max(64.0);
 
     let phys_w = (clamped_w * scale).round() as i32;
     let phys_h = (clamped_h * scale).round() as i32;
-    let top_margin = (edge_offset.clamp(4.0, 32.0) * scale).round() as i32;
+    let top_margin = (edge_offset.clamp(0.0, 32.0) * scale).round() as i32;
 
     let x = screen_pos.x + ((screen_size.width as i32 - phys_w) / 2);
     let y = screen_pos.y + top_margin;
@@ -1127,6 +1267,15 @@ fn mark_dock_ready(app: AppHandle) {
                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW,
                 );
             }
+            let scale = window.scale_factor().unwrap_or(1.0);
+            let thickness = (30.0 * scale).round() as i32;
+            TOP_APPBAR_RESERVED.store(true, Ordering::SeqCst);
+            win32::appbar::register_or_update_appbar(
+                raw_hwnd.0 as isize,
+                thickness,
+                "top",
+                true,
+            );
         }
     }
 }
@@ -1460,6 +1609,9 @@ fn spawn_cursor_hit_test_guard(app: AppHandle) {
     std::thread::spawn(move || {
         let mut last_dock_ignore: Option<bool> = None;
         let mut last_header_ignore: Option<bool> = None;
+        let mut last_controls_ignore: Option<bool> = None;
+        let mut last_wallpaper_ignore: Option<bool> = None;
+        let mut last_fullscreen_hidden: Option<bool> = None;
         let mut was_mouse_down = false;
 
         loop {
@@ -1515,6 +1667,52 @@ fn spawn_cursor_hit_test_guard(app: AppHandle) {
 
                 let just_clicked = mouse_down && !was_mouse_down;
                 was_mouse_down = mouse_down;
+
+                // Hide top bar, controls pill, and dock when an external app/video enters true fullscreen
+                let is_fullscreen_active = {
+                    use windows::Win32::UI::WindowsAndMessaging::{
+                        GetClassNameW, GetForegroundWindow, GetWindowThreadProcessId, IsIconic,
+                    };
+                    let fg = unsafe { GetForegroundWindow() };
+                    let mut fs = false;
+                    if !fg.0.is_null() {
+                        let mut fg_pid: u32 = 0;
+                        unsafe { GetWindowThreadProcessId(fg, Some(&mut fg_pid)) };
+                        if fg_pid != 0 && fg_pid != std::process::id() && !unsafe { IsIconic(fg).as_bool() } {
+                            let mut cls_buf = [0u16; 64];
+                            let cls_len = unsafe { GetClassNameW(fg, &mut cls_buf) };
+                            let cls = String::from_utf16_lossy(&cls_buf[..cls_len.max(0) as usize]);
+                            if cls != "Progman" && cls != "WorkerW" && cls != "Shell_TrayWnd" {
+                                let mut fg_rect = RECT::default();
+                                if unsafe { GetWindowRect(fg, &mut fg_rect).is_ok() } {
+                                    let mon = unsafe { get_monitor_rect(fg, fg_rect) };
+                                    fs = fg_rect.left <= mon.left
+                                        && fg_rect.top <= mon.top
+                                        && fg_rect.right >= mon.right
+                                        && fg_rect.bottom >= mon.bottom;
+                                }
+                            }
+                        }
+                    }
+                    fs
+                };
+
+                if last_fullscreen_hidden != Some(is_fullscreen_active) {
+                    last_fullscreen_hidden = Some(is_fullscreen_active);
+                    for label in ["header", "controls", "dock"] {
+                        if let Some(w) = app.get_webview_window(label) {
+                            if is_fullscreen_active {
+                                let _ = w.hide();
+                            } else {
+                                let _ = w.show();
+                            }
+                        }
+                    }
+                }
+
+                if is_fullscreen_active {
+                    continue;
+                }
 
                 if let Some(window) = app.get_webview_window("dock") {
                     let overlay_open = OVERLAY_OPEN.load(Ordering::SeqCst);
@@ -1641,9 +1839,7 @@ fn spawn_cursor_hit_test_guard(app: AppHandle) {
 
                     if let Ok(raw_hwnd) = header.hwnd() {
                         let scale = header.scale_factor().unwrap_or(1.0);
-                        let header_strip = (56.0 * scale).round() as i32;
-                        let top_trigger = (10.0 * scale).round() as i32;
-                        let right_safe_zone = (155.0 * scale).round() as i32;
+                        let menu_bar_height = (30.0 * scale).round() as i32;
                         let mut rect = RECT::default();
                         let hwnd_win32 = HWND(raw_hwnd.0 as *mut _);
                         let is_visible = unsafe { IsWindowVisible(hwnd_win32).as_bool() };
@@ -1654,59 +1850,31 @@ fn spawn_cursor_hit_test_guard(app: AppHandle) {
                             && unsafe { GetWindowRect(hwnd_win32, &mut rect).is_ok() }
                         {
                             let mon = unsafe { get_monitor_rect(hwnd_win32, rect) };
-                            let inside_window = pt.x >= rect.left
-                                && pt.x <= rect.right
-                                && pt.y >= rect.top
-                                && pt.y <= rect.bottom;
+                            let left_zone_end = mon.left + (420.0 * scale).round() as i32;
+                            let right_zone_start = mon.right - (540.0 * scale).round() as i32;
+                            let in_interactive_menu_zone = pt.y >= mon.top
+                                && pt.y <= (mon.top + menu_bar_height)
+                                && ((pt.x >= mon.left && pt.x <= left_zone_end)
+                                    || (pt.x >= right_zone_start && pt.x <= mon.right));
 
-                            if header_overlay && just_clicked && !inside_window {
-                                HEADER_OVERLAY_OPEN.store(false, Ordering::SeqCst);
-                                let _ = app.emit("dismiss-header-overlays", ());
+                            if header_overlay && just_clicked && !in_interactive_menu_zone {
+                                // Allow clicks inside dropdown area; dismiss if outside header window
+                                let inside_window = pt.x >= rect.left
+                                    && pt.x <= rect.right
+                                    && pt.y >= rect.top
+                                    && pt.y <= rect.bottom;
+                                if !inside_window {
+                                    HEADER_OVERLAY_OPEN.store(false, Ordering::SeqCst);
+                                    let _ = app.emit("dismiss-header-overlays", ());
+                                }
                             }
 
-                            let custom_rects = header_island_rects()
-                                .lock()
-                                .map(|g| g.clone())
-                                .unwrap_or_default();
-
-                            let pad = (6.0 * scale).round() as i32;
-                            let hit_any_island = custom_rects.iter().any(|[rx, ry, rw, rh]| {
-                                let left = rect.left + (rx * scale).round() as i32 - pad;
-                                let top = mon.top.min(rect.top + (ry * scale).round() as i32 - pad);
-                                let right = left + (rw * scale).round() as i32 + pad * 2;
-                                let bottom = rect.top + (ry * scale).round() as i32 + (rh * scale).round() as i32 + pad;
-                                pt.x >= left && pt.x <= right && pt.y >= top && pt.y <= bottom
-                            });
-
-                            let in_top_trigger = pt.y >= mon.top
-                                && pt.y <= (mon.top + top_trigger)
-                                && pt.x >= mon.left
-                                && pt.x <= (mon.right - right_safe_zone);
-
-                            let in_top_band = pt.y >= mon.top
-                                && pt.y <= (rect.top + header_strip)
-                                && pt.x >= mon.left
-                                && pt.x <= mon.right;
-
-                            let was_hovered = HEADER_HOVERED.load(Ordering::SeqCst);
-                            let now_hovered = if was_hovered {
-                                hit_any_island || in_top_band
-                            } else {
-                                in_top_trigger
-                            };
-                            if now_hovered != was_hovered {
-                                HEADER_HOVERED.store(now_hovered, Ordering::SeqCst);
-                                let _ = app.emit("header-hover", now_hovered);
+                            if !HEADER_HOVERED.load(Ordering::SeqCst) {
+                                HEADER_HOVERED.store(true, Ordering::SeqCst);
+                                let _ = app.emit("header-hover", true);
                             }
 
-                            if HEADER_OVERLAY_OPEN.load(Ordering::SeqCst) {
-                                should_ignore = false;
-                            } else if now_hovered {
-                                should_ignore = !hit_any_island;
-                            } else {
-                                // When not hovered, islands retract and stay 100% click-through
-                                should_ignore = true;
-                            }
+                            should_ignore = !(header_overlay || in_interactive_menu_zone);
                         }
                     }
 
@@ -1714,6 +1882,68 @@ fn spawn_cursor_hit_test_guard(app: AppHandle) {
                         last_header_ignore = Some(should_ignore);
                         let _ = header.set_ignore_cursor_events(should_ignore);
                     }
+                }
+
+                if let Some(ctrl) = app.get_webview_window("controls") {
+                    let ctrl_overlay = CONTROLS_OVERLAY_OPEN.load(Ordering::SeqCst);
+                    let mut ctrl_ignore = true;
+                    if let Ok(raw_hwnd) = ctrl.hwnd() {
+                        let scale = ctrl.scale_factor().unwrap_or(1.0);
+                        let mut rect = RECT::default();
+                        let hwnd_win32 = HWND(raw_hwnd.0 as *mut _);
+                        if got_cursor && unsafe { GetWindowRect(hwnd_win32, &mut rect).is_ok() } {
+                            let pill_w = (210.0 * scale).round() as i32;
+                            let pill_h = (48.0 * scale).round() as i32;
+                            let in_pill = pt.x >= (rect.right - pill_w)
+                                && pt.x <= rect.right
+                                && pt.y >= (rect.bottom - pill_h)
+                                && pt.y <= rect.bottom;
+                            if ctrl_overlay && just_clicked {
+                                let inside_ctrl = pt.x >= rect.left
+                                    && pt.x <= rect.right
+                                    && pt.y >= rect.top
+                                    && pt.y <= rect.bottom;
+                                if !inside_ctrl {
+                                    CONTROLS_OVERLAY_OPEN.store(false, Ordering::SeqCst);
+                                    let _ = app.emit("dismiss-controls-overlays", ());
+                                }
+                            }
+                            ctrl_ignore = !(ctrl_overlay || in_pill);
+                        }
+                    }
+                    if last_controls_ignore != Some(ctrl_ignore) {
+                        last_controls_ignore = Some(ctrl_ignore);
+                        let _ = ctrl.set_ignore_cursor_events(ctrl_ignore);
+                    }
+                }
+
+                // Selective click-through for Desktop Widgets on the "wallpaper" canvas
+                if let Some(wp) = app.get_webview_window("wallpaper") {
+                    let mut wp_ignore = !WALLPAPER_DRAGGING.load(Ordering::SeqCst);
+                    if wp_ignore {
+                        if let (Ok(wp_pos), Ok(scale)) = (wp.inner_position(), wp.scale_factor()) {
+                            let rects = wallpaper_widget_rects()
+                                .lock()
+                                .map(|g| g.clone())
+                                .unwrap_or_default();
+                            let hit_widget = rects.iter().any(|r| {
+                                let left = wp_pos.x + (r[0] * scale).round() as i32;
+                                let top = wp_pos.y + (r[1] * scale).round() as i32;
+                                let right = wp_pos.x + (r[2] * scale).round() as i32;
+                                let bottom = wp_pos.y + (r[3] * scale).round() as i32;
+                                pt.x >= left && pt.x <= right && pt.y >= top && pt.y <= bottom
+                            });
+                            if hit_widget {
+                                wp_ignore = false;
+                            }
+                        }
+                    }
+                    if last_wallpaper_ignore != Some(wp_ignore) {
+                        last_wallpaper_ignore = Some(wp_ignore);
+                        let _ = wp.set_ignore_cursor_events(wp_ignore);
+                    }
+                } else {
+                    last_wallpaper_ignore = None;
                 }
             }
         }
@@ -1742,6 +1972,8 @@ pub fn run() {
             start_taskbar_guard();
             win32::hang_guard::spawn_hang_guard();
             win32::hotkey::spawn_global_hotkey(app.handle().clone());
+            win32::active_app::spawn_active_app_tracker(app.handle().clone());
+            win32::minimize_fx::spawn_minimize_fx_hook(app.handle().clone());
 
             if let Some(window) = app.get_webview_window("dock") {
                 let _ = window.set_ignore_cursor_events(true);
@@ -1764,11 +1996,26 @@ pub fn run() {
                     app.handle().clone(),
                     9999.0,
                     430.0,
-                    8.0,
+                    0.0,
                     Some(260.0),
                     Some(440.0),
                     Some(1.0),
                 );
+            }
+
+            if let Some(ctrl) = app.get_webview_window("controls") {
+                let _ = ctrl.set_ignore_cursor_events(true);
+                apply_dock_backdrop(&ctrl);
+                if let Ok(Some(mon)) = ctrl.primary_monitor() {
+                    let s = mon.scale_factor();
+                    let p = mon.position();
+                    let sz = mon.size();
+                    let w = (380.0 * s).round() as i32;
+                    let h = (420.0 * s).round() as i32;
+                    let x = p.x + sz.width as i32 - w;
+                    let y = p.y + sz.height as i32 - h;
+                    let _ = ctrl.set_position(tauri::PhysicalPosition::new(x, y));
+                }
             }
 
             spawn_cursor_hit_test_guard(app.handle().clone());
@@ -1854,10 +2101,14 @@ pub fn run() {
             search_weather_cities,
             set_dock_overlay_open,
             set_header_overlay_open,
+            set_controls_overlay_open,
             open_widget_gallery_window,
             open_service_login_window,
             heartbeat_ping,
             sync_header_island_rects,
+            sync_wallpaper_widget_rects,
+            set_wallpaper_dragging,
+            sync_wallpaper_canvas,
             mark_dock_ready,
             mark_header_ready,
             drag_dock_to_cursor,
@@ -1870,6 +2121,18 @@ pub fn run() {
             open_windows_start_menu,
             toggle_command_bar,
             hide_command_bar,
+            get_active_app,
+            send_app_menu_shortcut,
+            list_open_windows,
+            focus_or_restore_window,
+            minimize_window,
+            get_recycle_bin_status,
+            open_recycle_bin,
+            empty_recycle_bin,
+            get_installed_apps,
+            toggle_launchpad,
+            hide_launchpad,
+            update_top_appbar_reservation,
             search_indexed_apps,
             rebuild_app_index,
             search_local_files,

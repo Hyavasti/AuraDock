@@ -1,5 +1,5 @@
-import React, { useState } from "react";
-import { motion } from "framer-motion";
+import React, { useRef, useState } from "react";
+import { motion, MotionValue, useMotionValue, useSpring, useTransform } from "framer-motion";
 import {
   Folder,
   Terminal,
@@ -27,9 +27,26 @@ const ICON_MAP: Record<AppIconKey, React.ComponentType<{ className?: string }>> 
 interface DockAppIconProps {
   app: DockAppItem;
   size?: "dock" | "folder";
+  mouseX?: MotionValue<number>;
 }
 
-export const DockAppIcon: React.FC<DockAppIconProps> = ({ app, size: _size = "dock" }) => {
+export const DockAppIcon: React.FC<DockAppIconProps> = ({
+  app,
+  size: _size = "dock",
+  mouseX,
+}) => {
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const fallbackMouseX = useMotionValue(Infinity);
+  const activeMouseX = mouseX ?? fallbackMouseX;
+
+  const distance = useTransform(activeMouseX, (val: number) => {
+    const bounds = buttonRef.current?.getBoundingClientRect();
+    if (!bounds || !Number.isFinite(val)) return 9999;
+    return val - (bounds.x + bounds.width / 2);
+  });
+
+  const widthSync = useTransform(distance, [-140, 0, 140], [44, 65, 44]);
+  const magSize = useSpring(widthSync, { stiffness: 380, damping: 28, mass: 0.35 });
   const launchApp = useDockStore((s) => s.launchApp);
   const isEditing = useDockStore((s) => s.isEditing);
   const draggedAppId = useDockStore((s) => s.draggedAppId);
@@ -99,6 +116,7 @@ export const DockAppIcon: React.FC<DockAppIconProps> = ({ app, size: _size = "do
 
   return (
     <motion.button
+      ref={buttonRef}
       type="button"
       title={app.name}
       onClick={() => void handleLaunchClick()}
@@ -127,6 +145,8 @@ export const DockAppIcon: React.FC<DockAppIconProps> = ({ app, size: _size = "do
           : { duration: 0.18, ease: [0.22, 1, 0.36, 1] }
       }
       style={{
+        width: mouseX ? magSize : 44,
+        height: mouseX ? magSize : 44,
         background: app.iconDataUrl
           ? "oklch(0.20 0.015 250 / 0.78)"
           : `oklch(0.24 0.035 ${app.accentHue} / 0.85)`,
@@ -137,7 +157,7 @@ export const DockAppIcon: React.FC<DockAppIconProps> = ({ app, size: _size = "do
           ? "0 0 0 3px oklch(0.76 0.14 195 / 0.25)"
           : "inset 0 1px 0 oklch(1 0 0 / 0.12)",
       }}
-      className="group relative flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-[14px] focus:outline-none"
+      className="group relative flex shrink-0 cursor-pointer items-center justify-center rounded-[14px] focus:outline-none"
     >
       <div
         draggable={canGroupDrag}

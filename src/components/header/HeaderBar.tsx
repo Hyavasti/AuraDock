@@ -1,58 +1,20 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { motion } from "framer-motion";
-import {
-  LayoutGrid,
-  Settings2,
-  SlidersHorizontal,
-} from "lucide-react";
 import { useDockStore } from "../../store/useDockStore";
 import { useTelemetryStore } from "../../store/useTelemetryStore";
 import { useWidgetStore } from "../../store/useWidgetStore";
 import { useCommandStore } from "../../store/useCommandStore";
 import { MediaWidget } from "../widgets/MediaWidget";
 import { WidgetStrip } from "../widgets/WidgetStrip";
-import { QuickTogglesWidget } from "../widgets/QuickTogglesWidget";
-import { VolumeWidget } from "../widgets/VolumeWidget";
-import { NotificationsWidget } from "../widgets/NotificationsWidget";
-import { StartMenuWidget } from "../widgets/StartMenuWidget";
 import { DockSettingsPanel } from "../modals/DockSettingsPanel";
 import { WidgetGalleryModal } from "../modals/WidgetGalleryModal";
-
-function formatMinimalTime(date: Date): string {
-  return date.toLocaleTimeString(undefined, {
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  });
-}
-
-type IslandKey = "media" | "services" | "controls";
-
-const TRANSLUCENT_ISLAND_STYLE: React.CSSProperties = {
-  background: "var(--surface-dock)",
-  border: "1px solid oklch(1 0 0 / 0.08)",
-  boxShadow: "0 4px 16px oklch(0.04 0.01 250 / 0.16)",
-};
-
-function anchorTransform(pct: number): string {
-  return `translateX(-${pct}%)`;
-}
-
-function anchorOrigin(pct: number): string {
-  return pct >= 80 ? "top right" : pct <= 20 ? "top left" : "top center";
-}
-
-function getIntervalPx(pct: number, width: number, winW: number): [number, number] {
-  const left = (pct / 100) * (winW - width);
-  return [left, left + width];
-}
+import { ClockIslandDisplay } from "./ClockIslandDisplay";
+import { ActiveAppMenu } from "./ActiveAppMenu";
 
 export const HeaderBar: React.FC = () => {
   const hydrate = useDockStore((s) => s.hydrate);
   const settings = useDockStore((s) => s.settings);
-  const updateSettings = useDockStore((s) => s.updateSettings);
   const activeModal = useDockStore((s) => s.activeModal);
   const setActiveModal = useDockStore((s) => s.setActiveModal);
 
@@ -63,56 +25,23 @@ export const HeaderBar: React.FC = () => {
   const setActiveWidgetPopover = useTelemetryStore((s) => s.setActivePopover);
   const refreshFastTelemetry = useTelemetryStore((s) => s.refreshFastTelemetry);
   const refreshSlowTelemetry = useTelemetryStore((s) => s.refreshSlowTelemetry);
+  const weatherTemp = useTelemetryStore((s) => s.weather.temperatureC);
   const refreshFxRates = useTelemetryStore((s) => s.refreshFxRates);
   const refreshWeather = useTelemetryStore((s) => s.refreshWeather);
-  const refreshNotifications = useTelemetryStore((s) => s.refreshNotifications);
-
-  const [menuOpen, setMenuOpen] = useState(false);
-  const [isHeaderHovered, setIsHeaderHovered] = useState(false);
-  const [startupPeek, setStartupPeek] = useState(true);
-
-  useEffect(() => {
-    const t = window.setTimeout(() => setStartupPeek(false), 3000);
-    return () => window.clearTimeout(t);
-  }, []);
-  const [draggingIsland, setDraggingIsland] = useState<IslandKey | null>(null);
-  const [dragPct, setDragPct] = useState<number | null>(null);
-  const [clockText, setClockText] = useState(() => formatMinimalTime(new Date()));
-  const [displayTick, setDisplayTick] = useState(0);
-
-  const hoverHideTimer = useRef<number | null>(null);
-  const mediaIslandRef = useRef<HTMLDivElement>(null);
-  const servicesIslandRef = useRef<HTMLDivElement>(null);
-  const controlsIslandRef = useRef<HTMLDivElement>(null);
 
   const settingsOpen = activeModal === "settings";
   const galleryOpen = activeModal === "widgets";
-  const aiModalOpen = useCommandStore((s) => s.aiModalOpen);
-  const hasOverlay =
-    menuOpen ||
-    settingsOpen ||
-    galleryOpen ||
-    aiModalOpen ||
-    activeWidgetPopover !== null ||
-    draggingIsland !== null;
-  const headerVisible = isHeaderHovered || hasOverlay || startupPeek;
+  const hasOverlay = settingsOpen || galleryOpen || activeWidgetPopover !== null;
 
   const isEnabled = (id: string) => widgets.some((w) => w.id === id && w.enabled);
 
-  const mediaScale = (settings.mediaIslandScale ?? 100) / 100;
-  const servicesScale = (settings.servicesScale ?? 100) / 100;
-  const headerScale = (settings.headerScale ?? 100) / 100;
-  const storedPositions = settings.islandPositions ?? {
-    media: 50,
-    services: 18,
-    controls: 82,
-  };
-
-  const getIslandPct = (key: IslandKey) =>
-    draggingIsland === key && dragPct !== null ? dragPct : storedPositions[key];
+  useEffect(() => {
+    void invoke("update_top_appbar_reservation", {
+      reserve: settings.reserveTopMenuSpace ?? true,
+    }).catch(() => {});
+  }, [settings.reserveTopMenuSpace]);
 
   const dismissAll = useCallback(() => {
-    setMenuOpen(false);
     if (useDockStore.getState().activeModal !== null) {
       setActiveModal(null);
     }
@@ -133,18 +62,11 @@ export const HeaderBar: React.FC = () => {
     void refreshSlowTelemetry();
     void refreshFxRates();
     void refreshWeather();
-    void refreshNotifications();
 
     const fastTimer = window.setInterval(() => void refreshFastTelemetry(), 2000);
-    const slowTimer = window.setInterval(() => {
-      void refreshSlowTelemetry();
-      void refreshNotifications();
-    }, 30000);
+    const slowTimer = window.setInterval(() => void refreshSlowTelemetry(), 30000);
     const fxTimer = window.setInterval(() => void refreshFxRates(), 900000);
     const weatherTimer = window.setInterval(() => void refreshWeather(), 900000);
-    const clockTimer = window.setInterval(() => {
-      setClockText(formatMinimalTime(new Date()));
-    }, 15000);
 
     let unlistenState: (() => void) | undefined;
     void listen<{ source?: string }>("dock-state-updated", (event) => {
@@ -164,41 +86,13 @@ export const HeaderBar: React.FC = () => {
       unlistenWidgets = fn;
     });
 
-    let unlistenMetrics: (() => void) | undefined;
-    void listen("display-metrics-changed", () => {
-      setDisplayTick((t) => t + 1);
-    }).then((fn) => {
-      unlistenMetrics = fn;
-    });
-
-    let unlistenHover: (() => void) | undefined;
-    void listen<boolean>("header-hover", (event) => {
-      if (hoverHideTimer.current) {
-        window.clearTimeout(hoverHideTimer.current);
-        hoverHideTimer.current = null;
-      }
-      if (event.payload) {
-        setIsHeaderHovered(true);
-      } else {
-        hoverHideTimer.current = window.setTimeout(() => {
-          setIsHeaderHovered(false);
-        }, 320);
-      }
-    }).then((fn) => {
-      unlistenHover = fn;
-    });
-
     return () => {
       window.clearInterval(fastTimer);
       window.clearInterval(slowTimer);
       window.clearInterval(fxTimer);
       window.clearInterval(weatherTimer);
-      window.clearInterval(clockTimer);
-      if (hoverHideTimer.current) window.clearTimeout(hoverHideTimer.current);
       if (unlistenState) unlistenState();
       if (unlistenWidgets) unlistenWidgets();
-      if (unlistenMetrics) unlistenMetrics();
-      if (unlistenHover) unlistenHover();
     };
   }, [
     hydrate,
@@ -207,71 +101,18 @@ export const HeaderBar: React.FC = () => {
     refreshSlowTelemetry,
     refreshFxRates,
     refreshWeather,
-    refreshNotifications,
   ]);
-
-  const reportIslandRects = useCallback(() => {
-    const rects: [number, number, number, number][] = [];
-    for (const ref of [mediaIslandRef, servicesIslandRef, controlsIslandRef]) {
-      const el = ref.current;
-      if (el) {
-        const r = el.getBoundingClientRect();
-        if (r.width > 0 && r.height > 0) {
-          rects.push([r.left, 0, r.width, r.bottom + 4]);
-        }
-      }
-    }
-    if (rects.length > 0) {
-      void invoke("sync_header_island_rects", { rects }).catch(() => {});
-    }
-  }, []);
 
   useEffect(() => {
-    let cancelled = false;
-
-    const syncAndReport = async () => {
-      try {
-        await invoke("sync_header_geometry", {
-          widthLogical: 9999,
-          heightLogical: 560,
-          edgeOffset: 0,
-          centerWidthLogical: 220,
-          rightWidthLogical: 460,
-          headerScale: Math.max(mediaScale, servicesScale, headerScale),
-        });
-      } catch {
-        // Ignore outside Tauri
-      }
-      if (!cancelled) {
-        requestAnimationFrame(() => reportIslandRects());
-      }
-    };
-
-    void syncAndReport();
-
-    const observer = new ResizeObserver(() => {
-      reportIslandRects();
-    });
-    for (const ref of [mediaIslandRef, servicesIslandRef, controlsIslandRef]) {
-      if (ref.current) observer.observe(ref.current);
-    }
-    window.addEventListener("resize", reportIslandRects);
-
-    return () => {
-      cancelled = true;
-      observer.disconnect();
-      window.removeEventListener("resize", reportIslandRects);
-    };
-  }, [
-    mediaScale,
-    servicesScale,
-    headerScale,
-    storedPositions.media,
-    storedPositions.services,
-    storedPositions.controls,
-    displayTick,
-    reportIslandRects,
-  ]);
+    void invoke("sync_header_geometry", {
+      widthLogical: 9999,
+      heightLogical: 560,
+      edgeOffset: 0,
+      centerWidthLogical: 220,
+      rightWidthLogical: 460,
+      headerScale: 1,
+    }).catch(() => {});
+  }, []);
 
   useEffect(() => {
     void invoke("set_header_overlay_open", { open: hasOverlay }).catch(() => {});
@@ -279,176 +120,22 @@ export const HeaderBar: React.FC = () => {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && hasOverlay) {
+      if (e.key === "Escape") {
         dismissAll();
       }
-    };
-    const onBlur = () => {
-      if (!draggingIsland) dismissAll();
     };
     let unlistenDismiss: (() => void) | undefined;
     void listen("dismiss-header-overlays", () => {
-      if (!draggingIsland) dismissAll();
+      dismissAll();
     }).then((fn) => {
       unlistenDismiss = fn;
     });
-
     window.addEventListener("keydown", onKeyDown);
-    window.addEventListener("blur", onBlur);
     return () => {
       window.removeEventListener("keydown", onKeyDown);
-      window.removeEventListener("blur", onBlur);
       if (unlistenDismiss) unlistenDismiss();
     };
-  }, [dismissAll, hasOverlay, draggingIsland]);
-
-  const clampNonOverlappingPct = useCallback(
-    (key: IslandKey, rawPct: number): number => {
-      const winW = Math.max(window.innerWidth, 400);
-      const refs: Record<IslandKey, React.RefObject<HTMLDivElement | null>> = {
-        media: mediaIslandRef,
-        services: servicesIslandRef,
-        controls: controlsIslandRef,
-      };
-      const scales: Record<IslandKey, number> = {
-        media: mediaScale,
-        services: servicesScale,
-        controls: headerScale,
-      };
-      const widthOf = (k: IslandKey) =>
-        (refs[k].current?.offsetWidth ?? 180) * scales[k];
-
-      const myW = widthOf(key);
-      const safeLeftPx = 6;
-      const safeRightPx = winW - 6;
-      const usableSpan = Math.max(winW - myW, 1);
-      const gap = 10;
-
-      const clampToScreen = (pct: number) => {
-        const minPct = (safeLeftPx / usableSpan) * 100;
-        const maxPct = ((safeRightPx - myW) / usableSpan) * 100;
-        if (minPct > maxPct) return 50;
-        return Math.max(minPct, Math.min(maxPct, pct));
-      };
-
-      let candidate = clampToScreen(rawPct);
-      const [myL, myR] = getIntervalPx(candidate, myW, winW);
-      const myCenter = (myL + myR) / 2;
-
-      const others = (["media", "services", "controls"] as IslandKey[]).filter(
-        (k) => k !== key
-      );
-      for (const other of others) {
-        const [oL, oR] = getIntervalPx(
-          storedPositions[other],
-          widthOf(other),
-          winW
-        );
-        if (myR + gap > oL && myL - gap < oR) {
-          const oCenter = (oL + oR) / 2;
-          if (myCenter < oCenter) {
-            const targetLeft = oL - gap - myW;
-            if (targetLeft >= safeLeftPx) {
-              candidate = clampToScreen((targetLeft / usableSpan) * 100);
-            } else {
-              return storedPositions[key];
-            }
-          } else {
-            const targetLeft = oR + gap;
-            if (targetLeft + myW <= safeRightPx) {
-              candidate = clampToScreen((targetLeft / usableSpan) * 100);
-            } else {
-              return storedPositions[key];
-            }
-          }
-        }
-      }
-
-      return Math.max(0, Math.min(100, candidate));
-    },
-    [mediaScale, servicesScale, headerScale, storedPositions]
-  );
-
-  const startIslandDrag = (e: React.MouseEvent, key: IslandKey) => {
-    if (e.button !== 0) return;
-    const targetEl = e.target as HTMLElement | null;
-    if (
-      targetEl &&
-      targetEl.closest(
-        "input, select, textarea, [data-no-island-drag], [data-widget-id], [data-widget-overflow]"
-      )
-    ) {
-      return;
-    }
-    if (menuOpen || settingsOpen || galleryOpen || activeWidgetPopover !== null) {
-      return;
-    }
-
-    const startX = e.clientX;
-    let dragStarted = false;
-    let latestPct = storedPositions[key];
-    let rafId: number | null = null;
-
-    const onMouseMove = (moveEvt: MouseEvent) => {
-      if (!dragStarted) {
-        if (Math.abs(moveEvt.clientX - startX) < 5) return;
-        dragStarted = true;
-        dismissAll();
-        setDraggingIsland(key);
-        setDragPct(latestPct);
-      }
-
-      const winW = Math.max(window.innerWidth, 1);
-      const rawPct = (moveEvt.clientX / winW) * 100;
-      latestPct = clampNonOverlappingPct(key, rawPct);
-      if (rafId === null) {
-        rafId = requestAnimationFrame(() => {
-          rafId = null;
-          setDragPct(latestPct);
-        });
-      }
-    };
-
-    const stopDrag = () => {
-      if (rafId !== null) cancelAnimationFrame(rafId);
-      window.removeEventListener("mousemove", onMouseMove);
-      window.removeEventListener("mouseup", stopDrag);
-      window.removeEventListener("blur", stopDrag);
-
-      if (!dragStarted) return;
-
-      const suppressClick = (clickEvt: MouseEvent) => {
-        clickEvt.preventDefault();
-        clickEvt.stopPropagation();
-      };
-      window.addEventListener("click", suppressClick, { capture: true, once: true });
-      window.setTimeout(
-        () => window.removeEventListener("click", suppressClick, { capture: true }),
-        60
-      );
-
-      const finalPct = Math.round(latestPct);
-      const current = useDockStore.getState().settings.islandPositions ?? {
-        media: 50,
-        services: 18,
-        controls: 82,
-      };
-      setDraggingIsland(null);
-      setDragPct(null);
-      updateSettings({
-        islandPositions: { ...current, [key]: finalPct },
-      });
-      requestAnimationFrame(() => reportIslandRects());
-    };
-
-    window.addEventListener("mousemove", onMouseMove);
-    window.addEventListener("mouseup", stopDrag);
-    window.addEventListener("blur", stopDrag);
-  };
-
-  const mediaPct = getIslandPct("media");
-  const servicesPct = getIslandPct("services");
-  const controlsPct = getIslandPct("controls");
+  }, [dismissAll]);
 
   return (
     <div
@@ -459,172 +146,43 @@ export const HeaderBar: React.FC = () => {
       }}
       className="relative h-full w-full"
     >
-      {/* 1. Music / Now Playing Island */}
-      {isEnabled("media") && (
-        <div
-          ref={mediaIslandRef}
-          onMouseDown={(e) => e.stopPropagation()}
-          style={{
-            left: `${mediaPct}%`,
-            transform: anchorTransform(mediaPct),
-          }}
-          className="fixed top-1.5 z-30 will-change-[left]"
-        >
-          <motion.div
-            onMouseDown={(e) => startIslandDrag(e, "media")}
-            animate={
-              headerVisible
-                ? { scale: mediaScale, y: 0, opacity: 1 }
-                : { scale: mediaScale, y: -44, opacity: 0 }
-            }
-            transition={{ type: "spring", stiffness: 420, damping: 32, mass: 0.7 }}
-            style={{ transformOrigin: anchorOrigin(mediaPct) }}
-            className={`flex items-center gap-0.5 rounded-full transition-shadow ${
-              draggingIsland === "media" ? "cursor-grabbing ring-1 ring-[var(--accent-active)]" : ""
-            }`}
-          >
-            <MediaWidget islandMode />
-          </motion.div>
-        </div>
-      )}
-
-      {/* 2. Special Services Island (Dynamic slots from Widget Gallery) */}
-      <div
-        ref={servicesIslandRef}
+      {/* Seamless Screen-Integrated 30px Top Bar */}
+      <header
         onMouseDown={(e) => e.stopPropagation()}
-        style={{
-          left: `${servicesPct}%`,
-          transform: anchorTransform(servicesPct),
-        }}
-        className="fixed top-1.5 z-30 will-change-[left]"
+        className="fixed inset-x-0 top-0 z-30 flex h-[30px] select-none items-center justify-between bg-transparent px-3"
       >
-        <motion.div
-          onMouseDown={(e) => startIslandDrag(e, "services")}
-          animate={
-            headerVisible
-              ? { scale: servicesScale, y: 0, opacity: 1 }
-              : { scale: servicesScale, y: -44, opacity: 0 }
-          }
-          transition={{ type: "spring", stiffness: 420, damping: 32, mass: 0.7 }}
-          style={{
-            ...TRANSLUCENT_ISLAND_STYLE,
-            transformOrigin: anchorOrigin(servicesPct),
-          }}
-          className={`flex h-8 select-none items-center gap-1 rounded-full px-2 backdrop-blur-xl ${
-            draggingIsland === "services" ? "cursor-grabbing ring-1 ring-[var(--accent-active)]" : ""
-          }`}
-        >
-          <WidgetStrip targetFilter="services" minimal />
-        </motion.div>
-      </div>
+        {/* Left Zone: Minimal System Logo + Active App */}
+        <ActiveAppMenu />
 
-      {/* 3. Minimal Controls Island: Wi-Fi, Bluetooth, DND, Volume, Notifications, Time, Settings & Quit */}
-      <div
-        ref={controlsIslandRef}
-        onMouseDown={(e) => e.stopPropagation()}
-        style={{
-          left: `${controlsPct}%`,
-          transform: anchorTransform(controlsPct),
-        }}
-        className="fixed top-1.5 z-30 will-change-[left]"
-      >
-        <motion.header
-          onMouseDown={(e) => startIslandDrag(e, "controls")}
-          animate={
-            headerVisible
-              ? { scale: headerScale, y: 0, opacity: 1 }
-              : { scale: headerScale, y: -44, opacity: 0 }
-          }
-          transition={{ type: "spring", stiffness: 420, damping: 32, mass: 0.7 }}
-          style={{
-            ...TRANSLUCENT_ISLAND_STYLE,
-            transformOrigin: anchorOrigin(controlsPct),
-          }}
-          className={`relative flex h-8 select-none items-center gap-1 rounded-full px-2 backdrop-blur-xl ${
-            draggingIsland === "controls" ? "cursor-grabbing ring-1 ring-[var(--accent-active)]" : ""
-          }`}
-        >
+        {/* Farthest Right Zone: Active Widgets + Clock */}
+        <div className="ml-auto flex h-[22px] items-center gap-1 [text-shadow:0_1px_4px_oklch(0.05_0.01_250_/_0.75)]">
+          {isEnabled("media") && (
+            <div className="flex h-[22px] items-center rounded-md px-1 hover:bg-white/10">
+              <MediaWidget islandMode />
+            </div>
+          )}
 
-          {isEnabled("toggles") && <QuickTogglesWidget minimalIsland />}
-          {isEnabled("volume") && <VolumeWidget />}
-          {isEnabled("notifications") && <NotificationsWidget />}
-
-          <span className="whitespace-nowrap px-1.5 font-mono text-[11px] font-medium tabular-nums text-[var(--text-primary)]/90 drop-shadow-sm">
-            {clockText}
-          </span>
-
-          <div className="relative">
-            <button
-              type="button"
-              title="AuraDock Settings & Menu"
-              onClick={() => {
-                const next = !menuOpen;
-                if (activeWidgetPopover !== null) void setActiveWidgetPopover(null);
-                if (settingsOpen) setActiveModal(null);
-                setMenuOpen(next);
-              }}
-              style={{
-                background: menuOpen || settingsOpen ? "var(--surface-pill-hover)" : "transparent",
-              }}
-              className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-full text-[var(--text-secondary)] transition-colors hover:bg-white/10 hover:text-[var(--text-primary)]"
-            >
-              <Settings2 className="h-3.5 w-3.5" />
-            </button>
-
-            {menuOpen && (
-              <div
-                onMouseDown={(e) => e.stopPropagation()}
-                style={{
-                  background: "var(--surface-popover)",
-                  border: "1px solid var(--border-hairline-strong)",
-                }}
-                className="absolute right-0 top-full z-50 mt-2.5 w-52 overflow-hidden rounded-2xl p-1.5 shadow-2xl backdrop-blur-2xl"
-              >
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    if (activeWidgetPopover !== null) void setActiveWidgetPopover(null);
-                    setActiveModal(null);
-                    void invoke("open_widget_gallery_window").catch(() => {
-                      setActiveModal("widgets");
-                    });
-                  }}
-                  className="flex w-full cursor-pointer items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-pill-hover)]"
-                >
-                  <LayoutGrid className="h-3.5 w-3.5 text-[var(--accent-active)]" />
-                  <span>Widgets...</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    if (activeWidgetPopover !== null) void setActiveWidgetPopover(null);
-                    setActiveModal("settings");
-                  }}
-                  className="flex w-full cursor-pointer items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-pill-hover)]"
-                >
-                  <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-                  <span>Island Sizes & Positions...</span>
-                </button>
-              </div>
-            )}
+          <div className="flex h-[22px] items-center">
+            <WidgetStrip targetFilter="services" minimal />
           </div>
 
-          {isEnabled("start") && <StartMenuWidget />}
-        </motion.header>
-      </div>
+          <div className="flex h-[22px] items-center rounded-md px-1 hover:bg-white/10">
+            <ClockIslandDisplay
+              design={settings.theme?.clockDesign}
+              weatherTemp={weatherTemp}
+            />
+          </div>
+        </div>
+      </header>
 
-      {/* Island & Dock Size / Preferences Popover */}
       {settingsOpen && (
         <div
           onMouseDown={(e) => e.stopPropagation()}
           style={{
             background: "var(--surface-popover)",
-            border: "1px solid var(--border-hairline-strong)",
+            border: "1px solid oklch(0.92 0.01 250 / 0.14)",
           }}
-          className="fixed right-2.5 top-12 z-50 max-h-[380px] w-[340px] max-w-[92vw] overflow-y-auto rounded-[18px] p-3.5 shadow-2xl backdrop-blur-2xl"
+          className="fixed right-2.5 top-10 z-50 max-h-[380px] w-[340px] max-w-[92vw] overflow-y-auto rounded-[18px] p-3.5 shadow-2xl backdrop-blur-2xl"
         >
           <DockSettingsPanel onClose={() => setActiveModal(null)} />
         </div>

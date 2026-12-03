@@ -28,12 +28,8 @@ export const ScreenTimeWidget: React.FC<ScreenTimeWidgetProps> = ({ isVertical =
         type="button"
         title={`Screen Time Today: ${formatDuration(screenTime.totalSeconds)}`}
         onClick={() => setActivePopover('screentime')}
-        style={{
-          background: 'oklch(0.21 0.014 250 / 0.72)',
-          borderColor: 'oklch(1 0 0 / 0.09)',
-        }}
-        className={`flex items-center justify-center rounded-xl border text-[11px] font-mono tabular-nums cursor-pointer hover:bg-white/10 transition-colors ${
-          isVertical ? 'w-11 h-9 flex-col gap-0.5 py-1' : 'gap-1.5 h-9 px-2.5'
+        className={`flex items-center justify-center rounded-full text-[11px] font-mono tabular-nums cursor-pointer bg-transparent hover:bg-white/10 transition-colors ${
+          isVertical ? 'w-11 h-9 flex-col gap-0.5 py-1' : 'gap-1.5 h-[22px] px-2'
         }`}
       >
         <Clock className="w-3.5 h-3.5 text-emerald-300/90 shrink-0" />

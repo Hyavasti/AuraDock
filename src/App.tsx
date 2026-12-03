@@ -5,15 +5,19 @@ import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { useDockStore } from "./store/useDockStore";
 import { useWidgetStore } from "./store/useWidgetStore";
 import { useTelemetryStore } from "./store/useTelemetryStore";
+import { useDesktopWidgetsStore } from "./store/useDesktopWidgetsStore";
 import { DockContainer } from "./components/dock/DockContainer";
 import { MinimalStartMenu } from "./components/dock/MinimalStartMenu";
 import { AddAppModal } from "./components/modals/AddAppModal";
 import { DockSettingsPanel } from "./components/modals/DockSettingsPanel";
 import { WidgetGalleryModal } from "./components/modals/WidgetGalleryModal";
 import { HeaderBar } from "./components/header/HeaderBar";
-import { CommandBarWindow } from "./components/command/CommandBarWindow";
+import { SpotlightModal } from "./components/spotlight/SpotlightModal";
 import { AiUpdatesModal } from "./components/modals/AiUpdatesModal";
 import { LiveWallpaperWindow } from "./components/wallpaper/LiveWallpaperWindow";
+import { MacWindowFrame } from "./components/common/MacWindowFrame";
+import { LaunchpadOverlay } from "./components/launchpad/LaunchpadOverlay";
+import { BottomRightControls } from "./components/controls/BottomRightControls";
 
 function getWindowLabel(): string {
   try {
@@ -40,11 +44,19 @@ export const App: React.FC = () => {
   }
 
   if (windowLabel === "command") {
-    return <CommandBarWindow />;
+    return <SpotlightModal />;
   }
 
   if (windowLabel === "wallpaper") {
     return <LiveWallpaperWindow />;
+  }
+
+  if (windowLabel === "launchpad") {
+    return <LaunchpadOverlay />;
+  }
+
+  if (windowLabel === "controls") {
+    return <BottomRightControls />;
   }
 
   return <DockAppView />;
@@ -75,7 +87,12 @@ const GalleryAppView: React.FC = () => {
   ]);
 
   return (
-    <main className="h-screen w-screen overflow-hidden">
+    <MacWindowFrame
+      title="AuraDock — Widget Gallery"
+      onClose={() => {
+        void getCurrentWebviewWindow().close();
+      }}
+    >
       <WidgetGalleryModal
         open
         standaloneWindow
@@ -83,13 +100,14 @@ const GalleryAppView: React.FC = () => {
           void getCurrentWebviewWindow().close();
         }}
       />
-    </main>
+    </MacWindowFrame>
   );
 };
 
 const DockAppView: React.FC = () => {
   const hydrate = useDockStore((s) => s.hydrate);
   const hydrateWidgets = useWidgetStore((s) => s.hydrateWidgets);
+  const hydrateDesktopWidgets = useDesktopWidgetsStore((s) => s.hydrateDesktopWidgets);
   const activeModal = useDockStore((s) => s.activeModal);
   const setActiveModal = useDockStore((s) => s.setActiveModal);
   const settings = useDockStore((s) => s.settings);
@@ -97,6 +115,13 @@ const DockAppView: React.FC = () => {
   useEffect(() => {
     void hydrate();
     void hydrateWidgets();
+    void hydrateDesktopWidgets().then(() => {
+      const dw = useDesktopWidgetsStore.getState().widgets;
+      const hasWidgets = Object.values(dw).some((w) => w.enabled);
+      if (hasWidgets) {
+        void invoke("sync_wallpaper_canvas", { hasWidgets: true }).catch(() => {});
+      }
+    });
     void invoke("mark_dock_ready").catch(() => {});
 
     void invoke<string | null>("load_kv_state", { key: "auradock_live_wallpaper_v1" })

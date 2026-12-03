@@ -1,11 +1,16 @@
+pub mod active_app;
+pub mod app_catalog;
 pub mod appbar;
 pub mod desktop;
 pub mod hang_guard;
 pub mod hotkey;
 pub mod icons;
 pub mod launcher;
+pub mod minimize_fx;
 pub mod power;
+pub mod recycle_bin;
 pub mod taskbar;
 pub mod vibrancy;
 pub mod wallpaper;
 pub mod watchdog;
+pub mod window_list;

@@ -49,11 +49,27 @@ export interface TopIslandPositions {
   controls: number; // 2..98 percentage across top bar
 }
 
+export type ClockDesignId =
+  | "minimal-digital"
+  | "stacked-hero"
+  | "analog-glass"
+  | "split-pill"
+  | "retro-matrix";
+
+export type FontStyleId =
+  | "modern-sans"
+  | "geometric-display"
+  | "technical-mono"
+  | "editorial-serif"
+  | "rounded-soft";
+
 export interface DockThemeSettings {
   containerHue: number; // 0..360
   containerChroma: number; // 0..0.08
   containerOpacity: number; // 0.15..0.90
   accentHue: number; // 0..360
+  clockDesign?: ClockDesignId;
+  fontStyle?: FontStyleId;
 }
 
 export interface DockSettings {
@@ -67,6 +83,7 @@ export interface DockSettings {
   islandPositions: TopIslandPositions;
   cornerRadius: number;
   reserveAppBar: boolean;
+  reserveTopMenuSpace?: boolean;
   autoHide: boolean;
   accentHue: number;
   theme?: DockThemeSettings;

@@ -24,11 +24,10 @@ export const MediaWidget: React.FC<MediaWidgetProps> = ({
         <div
           onClick={() => void setActivePopover('media')}
           style={{
-            background: isOpen ? 'oklch(0.16 0.015 250 / 0.48)' : 'oklch(0.14 0.01 250 / 0.24)',
-            borderColor: isOpen ? 'oklch(1 0 0 / 0.16)' : 'oklch(1 0 0 / 0.08)',
-            boxShadow: '0 4px 16px oklch(0.04 0.01 250 / 0.16)',
+            background: isOpen ? 'oklch(0.16 0.015 250 / 0.36)' : 'transparent',
+            borderColor: isOpen ? 'oklch(1 0 0 / 0.14)' : 'transparent',
           }}
-          className="flex h-8 cursor-pointer items-center gap-2 rounded-full border px-2.5 backdrop-blur-xl transition-all hover:bg-white/10"
+          className="flex h-[22px] cursor-pointer items-center gap-1.5 rounded-full border px-2 transition-all hover:bg-white/10"
         >
           {media.hasSession && media.thumbnailDataUrl ? (
             <img

@@ -12,7 +12,6 @@ export type WidgetCategory =
 
 export const WIDGET_CATEGORIES: ('All' | WidgetCategory)[] = [
   'All',
-  'Featured',
   'Time',
   'Weather',
   'Calendar',

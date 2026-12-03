@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { LayoutGrid } from "lucide-react";
+import { GripVertical, LayoutGrid } from "lucide-react";
 import { useTelemetryStore } from "../../store/useTelemetryStore";
 import { useWidgetStore } from "../../store/useWidgetStore";
 import type { WidgetCatalogId, WidgetPlacementTarget } from "../../types/widgets";
@@ -224,7 +224,8 @@ export const WidgetStrip: React.FC<WidgetStripProps> = ({
           key={w.id}
           data-widget-id={w.id}
           onPointerDown={(e) => handleWidgetPointerDown(e, w.id)}
-          className={`rounded-xl transition-transform ${
+          title="Drag to reorder or move into More Services"
+          className={`group relative flex cursor-grab items-center rounded-xl transition-all hover:bg-white/8 hover:ring-1 hover:ring-white/20 active:cursor-grabbing ${
             dragId === w.id ? "scale-95 opacity-50 cursor-grabbing" : ""
           } ${
             overId === w.id && dragId !== null && dragId !== w.id
@@ -232,6 +233,9 @@ export const WidgetStrip: React.FC<WidgetStripProps> = ({
               : ""
           }`}
         >
+          {minimal && (
+            <GripVertical className="-mr-0.5 ml-0.5 h-2.5 w-2.5 shrink-0 text-white/40 opacity-0 transition-opacity group-hover:opacity-80" />
+          )}
           {renderWidget(w.id)}
         </div>
       ))}
@@ -240,14 +244,16 @@ export const WidgetStrip: React.FC<WidgetStripProps> = ({
         <div className="relative flex items-center" data-widget-overflow="true">
           <button
             type="button"
-            title={`${overflowWidgets.length} more widgets`}
+            title={`${overflowWidgets.length} more widgets (drop here to move)`}
             onClick={() =>
               void setActivePopover(overflowOpen ? null : "services_overflow")
             }
-            className={`flex h-7 cursor-pointer items-center gap-1 rounded-full px-2 font-mono text-[10px] font-semibold tabular-nums transition-colors ${
-              overflowOpen
-                ? "bg-white/20 text-white"
-                : "bg-white/8 text-[var(--text-secondary)] hover:bg-white/15 hover:text-white"
+            className={`flex h-7 cursor-pointer items-center gap-1 rounded-full px-2 font-mono text-[10px] font-semibold tabular-nums transition-all ${
+              dragId !== null
+                ? "bg-[var(--accent-active)]/20 text-white ring-1 ring-[var(--accent-active)]/75"
+                : overflowOpen
+                  ? "bg-white/20 text-white"
+                  : "bg-white/8 text-[var(--text-secondary)] hover:bg-white/15 hover:text-white hover:ring-1 hover:ring-white/20"
             }`}
           >
             <LayoutGrid className="h-3 w-3" />
@@ -271,7 +277,7 @@ export const WidgetStrip: React.FC<WidgetStripProps> = ({
                     background: "var(--surface-pill)",
                     border: "1px solid var(--border-hairline)",
                   }}
-                  className={`cursor-grab rounded-full px-1 py-0.5 transition-transform active:cursor-grabbing ${
+                  className={`flex cursor-grab items-center gap-0.5 rounded-full px-1.5 py-0.5 transition-all hover:bg-white/10 hover:ring-1 hover:ring-white/20 active:cursor-grabbing ${
                     dragId === w.id ? "scale-95 opacity-50" : ""
                   } ${
                     overId === w.id && dragId !== null && dragId !== w.id
@@ -279,6 +285,7 @@ export const WidgetStrip: React.FC<WidgetStripProps> = ({
                       : ""
                   }`}
                 >
+                  <GripVertical className="h-2.5 w-2.5 shrink-0 text-white/35" />
                   {renderWidget(w.id)}
                 </div>
               ))}

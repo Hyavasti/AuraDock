@@ -66,6 +66,7 @@ const DEFAULT_SETTINGS: DockSettings = {
   },
   cornerRadius: 22,
   reserveAppBar: false,
+  reserveTopMenuSpace: true,
   autoHide: false,
   accentHue: 230,
 };
@@ -177,11 +178,15 @@ export const useDockStore = create<DockStore>((set, get) => ({
           const mergedSettings: DockSettings = {
             ...DEFAULT_SETTINGS,
             ...parsed.settings,
+            reserveTopMenuSpace: parsed.settings?.reserveTopMenuSpace ?? true,
             islandPositions: {
               ...DEFAULT_SETTINGS.islandPositions,
               ...parsed.settings?.islandPositions,
             },
-            theme: parsed.settings?.theme ?? DEFAULT_THEME,
+            theme: {
+              ...DEFAULT_THEME,
+              ...parsed.settings?.theme,
+            },
           };
           applyThemeTokens(mergedSettings.theme);
           set({

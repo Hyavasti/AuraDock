@@ -8,12 +8,14 @@ import {
   Clock,
   ExternalLink,
   Link2,
+  Pin,
   Plus,
   Trash2,
   X,
 } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
 import { useTelemetryStore } from '../../store/useTelemetryStore';
+import { useDesktopWidgetsStore } from '../../store/useDesktopWidgetsStore';
 import type { CalendarEventCategory, CalendarEventItem } from '../../types/telemetry';
 import { WidgetPopoverShell } from './WidgetPopoverShell';
 
@@ -88,6 +90,7 @@ export const CalendarWidget: React.FC<CalendarWidgetProps> = ({ isVertical = fal
     setCalendarIcsUrl,
     importCalendarIcs,
   } = useTelemetryStore();
+  const pinWidgetToDesktop = useDesktopWidgetsStore((s) => s.pinWidgetToDesktop);
 
   const isOpen = activePopover === 'calendar';
   const now = new Date();
@@ -375,6 +378,14 @@ export const CalendarWidget: React.FC<CalendarWidgetProps> = ({ isVertical = fal
                   className="cursor-pointer rounded-lg p-1 text-white/80 hover:bg-white/15 hover:text-white"
                 >
                   <ChevronRight className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void pinWidgetToDesktop('calendar', 'expanded')}
+                  title="Pin Calendar to Desktop Wallpaper"
+                  className="cursor-pointer rounded-lg p-1 text-white/65 hover:bg-white/15 hover:text-[var(--accent-active)]"
+                >
+                  <Pin className="h-3.5 w-3.5" />
                 </button>
               </div>
             </div>

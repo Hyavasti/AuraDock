@@ -1,5 +1,9 @@
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{AppHandle, Emitter, Manager};
+
+static LIVE_WALLPAPER_ACTIVE: AtomicBool = AtomicBool::new(false);
+static DESKTOP_WIDGETS_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 #[cfg(windows)]
 pub fn set_still_wallpaper(path: &str) -> Result<(), String> {
@@ -81,8 +85,24 @@ fn position_wallpaper_window(app: &AppHandle, window: &tauri::WebviewWindow) {
     }
 }
 
+pub async fn sync_wallpaper_canvas(app: &AppHandle, has_widgets: bool) -> Result<(), String> {
+    DESKTOP_WIDGETS_ACTIVE.store(has_widgets, Ordering::SeqCst);
+    ensure_or_close_wallpaper_window(app, None).await
+}
+
 pub async fn set_live_wallpaper(app: &AppHandle, active: bool, source: String) -> Result<(), String> {
-    if !active {
+    LIVE_WALLPAPER_ACTIVE.store(active, Ordering::SeqCst);
+    ensure_or_close_wallpaper_window(app, if active { Some(source) } else { Some(String::new()) }).await
+}
+
+async fn ensure_or_close_wallpaper_window(
+    app: &AppHandle,
+    live_source_event: Option<String>,
+) -> Result<(), String> {
+    let keep_open = LIVE_WALLPAPER_ACTIVE.load(Ordering::SeqCst)
+        || DESKTOP_WIDGETS_ACTIVE.load(Ordering::SeqCst);
+
+    if !keep_open {
         if let Some(win) = app.get_webview_window("wallpaper") {
             let _ = win.close();
         }
@@ -90,10 +110,15 @@ pub async fn set_live_wallpaper(app: &AppHandle, active: bool, source: String) -
     }
 
     if let Some(win) = app.get_webview_window("wallpaper") {
-        let _ = win.show();
-        #[cfg(windows)]
-        position_wallpaper_window(app, &win);
-        let _ = app.emit("live-wallpaper-updated", source);
+        let was_visible = win.is_visible().unwrap_or(false);
+        if !was_visible {
+            let _ = win.show();
+            #[cfg(windows)]
+            position_wallpaper_window(app, &win);
+        }
+        if let Some(src) = live_source_event {
+            let _ = app.emit("live-wallpaper-updated", src);
+        }
         return Ok(());
     }
 
@@ -121,6 +146,8 @@ pub async fn set_live_wallpaper(app: &AppHandle, active: bool, source: String) -
     .title("AuraDock Live Wallpaper")
     .position(mon_x, mon_y)
     .inner_size(mon_w, mon_h)
+    .transparent(true)
+    .background_color(tauri::window::Color(0, 0, 0, 0))
     .resizable(false)
     .decorations(false)
     .shadow(false)
@@ -132,6 +159,8 @@ pub async fn set_live_wallpaper(app: &AppHandle, active: bool, source: String) -
     let _ = win.set_ignore_cursor_events(true);
     #[cfg(windows)]
     position_wallpaper_window(app, &win);
-    let _ = app.emit("live-wallpaper-updated", source);
+    if let Some(src) = live_source_event {
+        let _ = app.emit("live-wallpaper-updated", src);
+    }
     Ok(())
 }

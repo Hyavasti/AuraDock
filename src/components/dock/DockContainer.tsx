@@ -1,8 +1,11 @@
 import React, { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { motion } from "framer-motion";
-import { FolderOpen, GripHorizontal, GripVertical, LayoutGrid, Pin, Trash2 } from "lucide-react";
+import { motion, useMotionValue } from "framer-motion";
+import { FolderOpen, GripHorizontal, GripVertical, LayoutGrid, Pin, Rocket, Trash2 } from "lucide-react";
+import { MinimizedWindowTile, type OpenWindowItem } from "./MinimizedWindowTile";
+import { RecycleBinTile } from "./RecycleBinTile";
+import { MinimizeOverlay } from "./MinimizeOverlay";
 import { useDockStore } from "../../store/useDockStore";
 import { useTelemetryStore } from "../../store/useTelemetryStore";
 import { useCommandStore } from "../../store/useCommandStore";
@@ -51,7 +54,20 @@ export const DockContainer: React.FC = () => {
   const [appCtxMenu, setAppCtxMenu] = useState<DockEntryContextState | null>(null);
   const [isDockHovered, setIsDockHovered] = useState(false);
   const [startupPeek, setStartupPeek] = useState(true);
+  const [openWindows, setOpenWindows] = useState<OpenWindowItem[]>([]);
   const hoverHideTimer = useRef<number | null>(null);
+  const mouseX = useMotionValue(Infinity);
+
+  useEffect(() => {
+    const fetchWindows = () => {
+      void invoke<OpenWindowItem[]>("list_open_windows")
+        .then((res) => setOpenWindows(res))
+        .catch(() => {});
+    };
+    fetchWindows();
+    const t = window.setInterval(fetchWindows, 3000);
+    return () => window.clearInterval(t);
+  }, []);
 
   useEffect(() => {
     const t = window.setTimeout(() => setStartupPeek(false), 3000);
@@ -149,7 +165,8 @@ export const DockContainer: React.FC = () => {
   // 1. Keep native HWND sized to max scale (1.35x) including popover/modal envelope
   useEffect(() => {
     if (isDraggingDock) return;
-    const itemCount = entries.length + 2 + (isEditing ? 1 : 0);
+    const itemCount =
+      entries.length + openWindows.length + 4 + (isEditing ? 1 : 0);
 
     const basePillLength = Math.max(
       aiModalOpen ? 520 : activeModal === "start-menu" ? 420 : 380,
@@ -178,6 +195,7 @@ export const DockContainer: React.FC = () => {
     }).catch(() => {});
   }, [
     entries.length,
+    openWindows.length,
     isEditing,
     isVertical,
     isDraggingDock,
@@ -485,6 +503,7 @@ export const DockContainer: React.FC = () => {
       className={`relative flex h-full w-full ${containerAlignment}`}
     >
       <div onMouseDown={(e) => e.stopPropagation()}>
+        <MinimizeOverlay />
         <FolderPopover />
         <DockContextMenu />
         {appCtxMenu && (
@@ -565,6 +584,10 @@ export const DockContainer: React.FC = () => {
         ref={pillRef}
         aria-label="Smart Dock"
         onMouseDown={handleDockBackgroundMouseDown}
+        onMouseMove={(e) => {
+          if (!isVertical) mouseX.set(e.clientX);
+        }}
+        onMouseLeave={() => mouseX.set(Infinity)}
         onContextMenu={handleContextMenu}
         animate={
           dockVisible
@@ -643,6 +666,22 @@ export const DockContainer: React.FC = () => {
             </svg>
           </button>
 
+          {/* Launchpad Button (2nd item on dock, F4) */}
+          <button
+            type="button"
+            title="Launchpad (F4)"
+            onClick={() => {
+              void invoke("toggle_launchpad").catch(() => {});
+            }}
+            style={{
+              background: "var(--surface-pill)",
+              border: "1px solid var(--border-hairline)",
+            }}
+            className="flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-[14px] text-emerald-300 transition-transform hover:scale-105 hover:bg-[var(--surface-pill-hover)] active:scale-95"
+          >
+            <Rocket className="h-4.5 w-4.5" />
+          </button>
+
           {/* Widget Gallery Button */}
           <button
             type="button"
@@ -690,7 +729,7 @@ export const DockContainer: React.FC = () => {
                   }}
                 >
                   {entry.kind === "app" ? (
-                    <DockAppIcon app={entry} />
+                    <DockAppIcon app={entry} mouseX={isVertical ? undefined : mouseX} />
                   ) : (
                     <FolderPill folder={entry} />
                   )}
@@ -698,6 +737,30 @@ export const DockContainer: React.FC = () => {
               </div>
             );
           })}
+
+          {openWindows.length > 0 && (
+            <>
+              <div
+                className={
+                  isVertical
+                    ? "h-px w-7 bg-[oklch(0.92_0.01_250_/_0.14)]"
+                    : "h-7 w-px bg-[oklch(0.92_0.01_250_/_0.14)]"
+                }
+              />
+              {openWindows.map((w) => (
+                <MinimizedWindowTile key={w.hwnd} win={w} />
+              ))}
+            </>
+          )}
+
+          <div
+            className={
+              isVertical
+                ? "h-px w-7 bg-[oklch(0.92_0.01_250_/_0.14)]"
+                : "h-7 w-px bg-[oklch(0.92_0.01_250_/_0.14)]"
+            }
+          />
+          <RecycleBinTile />
         </div>
       </motion.nav>
     </div>

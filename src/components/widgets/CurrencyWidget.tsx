@@ -58,12 +58,8 @@ export const CurrencyWidget: React.FC<CurrencyWidgetProps> = ({ isVertical = fal
           maximumFractionDigits: 2,
         })} ${fxTo}`}
         onClick={() => setActivePopover('currency')}
-        style={{
-          background: 'oklch(0.21 0.014 250 / 0.72)',
-          borderColor: 'oklch(1 0 0 / 0.09)',
-        }}
-        className={`flex items-center justify-center rounded-xl border text-[11px] font-mono tabular-nums cursor-pointer hover:bg-white/10 transition-colors ${
-          isVertical ? 'w-11 h-9 px-1' : 'gap-1.5 h-9 px-2.5'
+        className={`flex items-center justify-center rounded-full text-[11px] font-mono tabular-nums cursor-pointer bg-transparent hover:bg-white/10 transition-colors ${
+          isVertical ? 'w-11 h-9 px-1' : 'gap-1.5 h-[22px] px-2'
         }`}
       >
         {isVertical ? (
